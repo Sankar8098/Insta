@@ -317,5 +317,9 @@
   "quality_best": "⭐ Eng yaxshi",
   "quality_picked": "🎬 {quality} — yuklanmoqda...",
   "formats_hint_youtube": "Sifatni tanlang yoki audiosini oling 👇",
-  "quality_downgraded": "ℹ️ Video uzun bo'lgani uchun {wanted} da Telegram'ning 50 MB chegarasiga sig'madi, shuning uchun {got}p da yuborildi."
+  "quality_downgraded": "ℹ️ Video uzun bo'lgani uchun {wanted} da Telegram'ning 50 MB chegarasiga sig'madi, shuning uchun {got}p da yuborildi.",
+  "inline_share_title": "📨 Botni yuborish",
+  "inline_share_desc": "📥 Video, musiqa va rasmlarni bepul yuklab beraman. Bosing — do'stingizga yuboriladi!",
+  "inline_share_text": "📥 <b>@{bot}</b> — Instagram, TikTok, YouTube, Pinterest va X'dan video, musiqa va rasmlarni bepul yuklab beradi.\n\n🎵 Qo'shiq nomini yozing yoki parchasini yuboring — o'zi topib beradi.\n\nSinab ko'ring 👇",
+  "inline_share_button": "🚀 Botni ochish"
 }

@@ -317,5 +317,9 @@
   "quality_best": "⭐ Лучшее",
   "quality_picked": "🎬 {quality} — загружаю...",
   "formats_hint_youtube": "Выберите качество или скачайте аудио 👇",
-  "quality_downgraded": "ℹ️ Видео длинное: в {wanted} оно не помещается в лимит Telegram 50 МБ, поэтому отправлено в {got}p."
+  "quality_downgraded": "ℹ️ Видео длинное: в {wanted} оно не помещается в лимит Telegram 50 МБ, поэтому отправлено в {got}p.",
+  "inline_share_title": "📨 Отправить бота",
+  "inline_share_desc": "📥 Бесплатно скачиваю видео, музыку и фото. Нажмите — и бот уйдёт другу!",
+  "inline_share_text": "📥 <b>@{bot}</b> — бесплатно скачивает видео, музыку и фото из Instagram, TikTok, YouTube, Pinterest и X.\n\n🎵 Напишите название песни или пришлите отрывок — бот сам её найдёт.\n\nПопробуйте 👇",
+  "inline_share_button": "🚀 Открыть бота"
 }
