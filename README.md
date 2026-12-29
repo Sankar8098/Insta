@@ -1,28 +1,66 @@
-# Yukla Bot — Telegram Media Downloader + Shazam
+<p align="center">
+  <img src="assets/bot_avatar.png" width="160" alt="Yukla Bot logo">
+</p>
 
-A fully asynchronous Telegram bot that downloads media (Instagram, TikTok,
-YouTube, Snapchat, Likee, Pinterest) and recognizes music with Shazam.
-Trilingual interface (**Uzbek / Russian / English**), admin panel, download
-history and anti-spam protection.
+<h1 align="center">Yukla Bot</h1>
+
+<p align="center">
+  <b>Telegram bot that downloads videos, music and photos from social networks — and finds any song.</b><br>
+  <a href="https://t.me/yuklayordamchi_bot">🤖 Open the bot</a> ·
+  <a href="https://zusdev.uz">🌐 Author's website</a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/aiogram-3-2CA5E0?logo=telegram&logoColor=white" alt="aiogram 3">
+  <img src="https://img.shields.io/badge/yt--dlp-%2B%20gallery--dl-red" alt="yt-dlp + gallery-dl">
+  <img src="https://img.shields.io/badge/languages-uz%20%7C%20ru%20%7C%20en-success" alt="uz | ru | en">
+</p>
+
+Send a link — get the file. Type a song or artist name, send a snippet or just
+say it in a voice message — get the MP3. Fully asynchronous, trilingual
+(**Uzbek / Russian / English**), running 24/7 on an Oracle Cloud Always Free VM.
 
 ## Features
 
-- **Media downloader** — Instagram (posts, Reels, IGTV + audio), TikTok
-  (no watermark + audio), YouTube / Shorts (video + audio), Snapchat,
-  Likee, Pinterest (videos & images).
-- **Shazam** — recognizes songs from a voice message, audio file, video,
-  video note, song title / artist text or **lyrics**.
-- **Result** — title, artist, album cover, Spotify / YouTube / Shazam links,
-  lyrics.
-- **Languages** — `🇺🇿 O'zbekcha`, `🇷🇺 Русский`, `🇬🇧 English`, inline buttons
-  on `/start`, changeable in `/settings`. Default: Uzbek.
-- **Groups** — works in private chats and groups/supergroups.
-- **History** — per-user download and recognition history (SQLite default,
-  PostgreSQL supported).
-- **Admin panel** — statistics, user list, broadcast, ban / unban.
-- **Safety** — rate limiting, ban check, error handling, the 49 MB Telegram
-  limit (bigger files are rejected, not split), temporary file cleanup.
-- **Ops** — rotating logs, graceful shutdown.
+### 📥 Downloads
+| Network | Video | Audio | Photos |
+|---|:-:|:-:|:-:|
+| Instagram (posts, Reels, carousels) | ✅ | ✅ | ✅ |
+| TikTok (no watermark, photo slideshows) | ✅ | ✅ | ✅ |
+| YouTube / Shorts (quality picker: 240p – best) | ✅ | ✅ | — |
+| Pinterest | ✅ | ✅ | ✅ |
+| X (Twitter) | ✅ | ✅ | ✅ |
+
+- Videos via **yt-dlp**, photo posts and carousels via **gallery-dl**.
+- YouTube extraction starts in the background as soon as a link arrives, so
+  pressing *Video* / *Audio* only downloads; files already sent once are
+  re-sent instantly from Telegram's cache.
+
+### 🎵 Music
+- **Recognition (Shazam)** — from a voice message, audio, video, video note or a clip.
+- **Search** — by song title, artist (full albums included) or lyrics.
+- **Voice search** — say a name in a voice note; it is transcribed with the
+  Gemini API and searched.
+- Audio tools: playlists, effects (Slowed, 8D, …), weekly charts, music quiz.
+
+### 💬 Telegram integration
+- **Inline mode** — `@yuklayordamchi_bot song name` in any chat; an empty
+  query offers a *Send the bot* card with the sender's invite link.
+- **Referrals** — `/invite` gives a personal link; inviters are notified.
+- Works in private chats and groups.
+
+### 🛠 Operations
+- Admin panel and analytics, daily report, daily database backup to the admin.
+- Health alerts for YouTube / Instagram sessions and cookies.
+- **Auto-deploy**: the server pulls `main`, runs the tests and restarts —
+  rolling back automatically if anything fails. yt-dlp updates itself weekly
+  after a smoke test.
+- Rate limiting, ban list, Telegram's 50 MB limit handled, temp-file cleanup.
+
+> Snapchat and Likee detection is still in the code but they are not listed:
+> both currently block the server, so they return once yt-dlp can reach them
+> again. Threads is not supported (no yt-dlp extractor).
 
 ## Project structure
 
@@ -306,9 +344,9 @@ periodically to avoid filling the disk.
 | **Instagram** | posts, Reels, IGTV, Stories, **Highlights** | Supported | **Required** for Stories / Highlights / private / age-restricted |
 | **TikTok** | video (no watermark), **photo slideshows** | Supported | Optional |
 | **YouTube / Shorts / playlists / channels** | video (≤50 MB), MP3 | Supported | Recommended (age-restricted) |
-| **Snapchat** | video, no watermark | Supported | Optional |
-| **Likee** | video, no watermark | Experimental | Optional |
 | **Pinterest** | video & images | Supported | Optional |
+| **X (Twitter)** | video, audio, photo tweets | Supported | Optional |
+| **Snapchat / Likee** | — | Currently blocked by the networks (code kept) | — |
 
 Cookies (one shared `cookies.txt`) are read automatically by yt-dlp when the
 file exists — see below.
