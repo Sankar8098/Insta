@@ -108,11 +108,12 @@ def _group_button(_: Callable[..., str]) -> InlineKeyboardButton:
 def _video_keyboard(
     _: Callable[..., str], ref_id: Optional[int] = None
 ) -> InlineKeyboardMarkup:
-    """Keyboard for videos: "🎧 Get the audio" (if ref_id), find songs, Add-to-group."""
+    """Keyboard for videos: "🎧 Get the audio" (if ref_id), find songs, round video, Add-to-group."""
     rows: list[list[InlineKeyboardButton]] = []
     if ref_id:
         rows.append([InlineKeyboardButton(text=_("btn_get_audio"), callback_data=f"sw:a:{ref_id}")])
     rows.append([InlineKeyboardButton(text=_("fx_recognize"), callback_data=f"rc:{ref_id or 0}")])
+    rows.append([InlineKeyboardButton(text=_("btn_round"), callback_data=f"rv:{ref_id or 0}")])
     rows.append([_group_button(_)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1464,6 +1465,50 @@ async def handle_recognize_video(callback: CallbackQuery, _: Callable[..., str])
         await safe_send(message, _("too_many_downloads"))
         return
     spawn(_recognize_link_background(message, _, ref.url, ref.platform, user_id))
+
+
+@router.callback_query(F.data.startswith("rv:"))
+async def handle_round_video(callback: CallbackQuery, _: Callable[..., str]) -> None:
+    """
+    "⭕ Dumaloq video" under a downloaded video: send it as a video note.
+
+    Like song recognition: up to 20 MB comes back from Telegram, a bigger
+    video is downloaded again from its link in a small size.
+    """
+    message = callback.message
+    media = getattr(message, "video", None) or getattr(message, "document", None)
+    if media is None:
+        await callback.answer()
+        return
+    user_id = callback.from_user.id
+    ref = None
+    if (media.file_size or 0) > _TG_DOWNLOAD_LIMIT:
+        try:
+            ref_id = int((callback.data or "").split(":")[1])
+        except (IndexError, ValueError):
+            ref_id = 0
+        if ref_id:
+            async with AsyncSessionLocal() as session:
+                ref = await crud.get_link_ref(session, ref_id)
+        if ref is None:
+            await callback.answer(_("round_too_big"), show_alert=True)
+            return
+    too_long = (getattr(media, "duration", 0) or 0) > 60
+    await callback.answer(_("round_first_minute" if too_long else "round_converting"))
+
+    from handlers.menu_commands import start_round  # local: avoids an import cycle
+
+    async def download_small() -> Path:
+        result = await downloader.download(
+            ref.url, ref.platform, quality="360", timeout=_DOWNLOAD_TIMEOUT,
+        )
+        thumb = _find_thumb(result)
+        await downloader.cleanup([*result.extra_files, *([thumb] if thumb else [])])
+        return result.file_path
+
+    await start_round(
+        message, media, _, user_id=user_id, fetch=download_small if ref is not None else None,
+    )
 
 
 async def _recognize_link_background(

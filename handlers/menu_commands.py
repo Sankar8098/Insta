@@ -23,7 +23,7 @@ import logging
 import uuid
 from pathlib import Path
 from urllib.parse import urlencode
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable, Optional
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -239,7 +239,7 @@ async def cmd_round(
     if reply is not None:
         await state.clear()
         if reply.video is not None:
-            await _start_round(message, reply.video, _)
+            await start_round(message, reply.video, _)
             return
         await message.answer(_("round_help"))
         return
@@ -258,7 +258,7 @@ async def round_receive_video(
     await state.clear()
     if message.from_user is None or message.video is None:
         return
-    await _start_round(message, message.video, _)
+    await start_round(message, message.video, _)
 
 
 @router.message(Command("cancel"))
@@ -272,21 +272,33 @@ async def cmd_cancel(
     await message.answer(_("cancel"))
 
 
-async def _start_round(message: Message, video: Any, _: Callable[..., str]) -> None:
-    """Check size and limits, then convert in the background."""
+async def start_round(
+    message: Message,
+    video: Any,
+    _: Callable[..., str],
+    *,
+    user_id: int = 0,
+    fetch: Optional[Callable[[], Awaitable[Path]]] = None,
+) -> None:
+    """
+    Check size and limits, then convert in the background.
+
+    Buttons pass `user_id` (their message was sent by the bot itself) and,
+    for a video Telegram will not hand back, `fetch` to get the file.
+    """
     from handlers.effects import TELEGRAM_DOWNLOAD_LIMIT
 
-    if (video.file_size or 0) > TELEGRAM_DOWNLOAD_LIMIT:
+    if fetch is None and (video.file_size or 0) > TELEGRAM_DOWNLOAD_LIMIT:
         await message.answer(_("round_too_big"))
         return
-    user_id = user_id_of(message)
+    user_id = user_id or user_id_of(message)
     if not check_rate_limit(user_id, bucket=MEDIA):
         await message.answer(_("too_many_downloads"))
         return
 
     async def job() -> None:
         async with user_download_gate(user_id):
-            await _convert_to_round(message, video.file_id, user_id, _)
+            await _convert_to_round(message, video.file_id, user_id, _, fetch)
 
     spawn(job())
 
@@ -296,6 +308,7 @@ async def _convert_to_round(
     file_id: str,
     user_id: int,
     _: Callable[..., str],
+    fetch: Optional[Callable[[], Awaitable[Path]]] = None,
 ) -> None:
     """
     Download a Telegram video, crop it to a square and send it back as a
@@ -306,6 +319,7 @@ async def _convert_to_round(
         file_id: Telegram file id of the source video.
         user_id: owner id, used to build a unique temporary file name.
         _: i18n translator.
+        fetch: gets the source file instead of Telegram (optional).
     """
     # Local import: avoids a circular import between handlers packages.
     from handlers.effects import _ffmpeg_exe, _run_ffmpeg
@@ -315,12 +329,15 @@ async def _convert_to_round(
     source: Path | None = None
     destination: Path | None = None
     try:
-        source = (
-            settings.download_path
-            / f"round_{user_id}_{uuid.uuid4().hex[:10]}.mp4"
-        )
-        file = await message.bot.get_file(file_id)
-        await message.bot.download(file, destination=source)
+        if fetch is not None:
+            source = await fetch()
+        else:
+            source = (
+                settings.download_path
+                / f"round_{user_id}_{uuid.uuid4().hex[:10]}.mp4"
+            )
+            file = await message.bot.get_file(file_id)
+            await message.bot.download(file, destination=source)
 
         destination = source.with_suffix(".round.mp4")
         args = [

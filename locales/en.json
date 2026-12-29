@@ -93,6 +93,8 @@
   "playlist_info": "🎬 Playlist — your videos in one place\n\n• Add videos with the SAVE button below.",
   "round_help": "🎥 /round — convert a video to round format (Telegram Video Note)\n\nHow it works?\n\n1) Send a new video to convert\n• First type /round\n• Then send the video\n✅ The bot converts the video to round format and sends it.\n\n2) Convert an existing video in the bot\n• Reply to any video in the bot\n• Type /round in the reply\n✅ The bot converts that video to round format and sends it.\n\nNote:\n• Works with video files only.\n• Very large or very long videos may be trimmed or rejected.",
   "round_enabled": "📌 /round enabled. Please send the video you want to make round. To cancel: /cancel",
+  "btn_round": "⭕ Make a round video",
+  "round_first_minute": "⭕ Long video: the first 60 seconds are used",
   "round_converting": "⏳ Converting the video to round format...",
   "round_done": "✅ Done!",
   "round_failed": "❌ Could not convert the video.",

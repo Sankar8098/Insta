@@ -89,6 +89,8 @@
   "playlist_info": "🎬 Playlist — videolaringiz bir joyda\n\n• Videoni pastdagi SAQLASH tugmasi bilan qo'shib boring.",
   "round_help": "🎥 /round — videoni dumaloq (Telegram Video Note) formatga aylantirish\n\nQanday ishlaydi?\n\n1) Yangi video yuborib aylantirish\n• Avval /round deb yozing\n• Keyin videoni yuboring\n✅ Bot videoni dumaloq formatga aylantirib yuboradi.\n\n2) Botdagi mavjud videoni aylantirish\n• Botda turgan istalgan videoga Reply qiling\n• Reply ichida /round deb yozing\n✅ Bot o'sha videoni dumaloq formatga aylantirib yuboradi.\n\nEslatma:\n• Faqat video fayllar uchun ishlaydi.\n• Juda katta yoki juda uzun videolar kesilishi yoki rad etilishi mumkin.",
   "round_enabled": "📌 /round yoqilgan. Iltimos, dumaloq qilmoqchi bo'lgan videoni yuboring. Bekor qilish: /cancel",
+  "btn_round": "⭕ Dumaloq video qilish",
+  "round_first_minute": "⭕ Video uzun: birinchi 60 soniyasi olinadi",
   "round_converting": "⏳ Video dumaloq formatga aylantirilmoqda...",
   "round_done": "✅ Tayyor!",
   "round_failed": "❌ Videoni aylantirib bo'lmadi.",
