@@ -48,6 +48,33 @@ logger = logging.getLogger(__name__)
 # git); yt-dlp creates the directory on first write.
 _YTDLP_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "ytdlp-cache"
 
+# JS_RUNTIMES order -> preference. yt-dlp ranks the challenge solvers by fixed
+# scores (deno 1000 > node 900 > quickjs 850 > bun 800) whatever order
+# `js_runtimes` lists them in; this adds a bonus by position so the first
+# listed runtime is tried first. A runtime that is missing or errors still
+# falls through to the next one (yt-dlp's own fallback).
+_JS_RUNTIME_ORDER: list[str] = []
+
+
+def _prefer_js_runtimes_in_order(runtimes: list[str]) -> None:
+    if runtimes == _JS_RUNTIME_ORDER:
+        return
+    first_call = not _JS_RUNTIME_ORDER
+    _JS_RUNTIME_ORDER[:] = runtimes
+    if not first_call:
+        return  # the registered preference reads the list on every call
+    try:
+        from yt_dlp.extractor.youtube.jsc.provider import register_preference
+    except ImportError:  # older yt-dlp without the JS-challenge framework
+        return
+
+    @register_preference()
+    def _order_preference(provider: Any, requests: Any) -> int:
+        name = getattr(provider, "PROVIDER_NAME", "")
+        if name in _JS_RUNTIME_ORDER:
+            return (len(_JS_RUNTIME_ORDER) - _JS_RUNTIME_ORDER.index(name)) * 1000
+        return 0
+
 # Characters that are not allowed in a Windows / POSIX file name.
 _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -409,6 +436,7 @@ class Downloader:
         ]
         if runtimes:
             opts["js_runtimes"] = {r: {} for r in runtimes}
+            _prefer_js_runtimes_in_order(runtimes)
         # Cookies for Instagram / YouTube (age restricted / private content)
         cookies = settings.cookies_path
         if cookies:

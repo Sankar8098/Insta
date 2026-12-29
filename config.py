@@ -110,7 +110,10 @@ class Settings:
     # JavaScript runtimes yt-dlp may use to solve YouTube's "n challenge".
     # Without one, YouTube serves only storyboard images ("Requested format is
     # not available"). Comma-separated: deno, node, bun, quickjs. Requires the
-    # `yt-dlp-ejs` package (see requirements.txt).
+    # `yt-dlp-ejs` package (see requirements.txt). The ORDER is the preference
+    # (yt-dlp itself would always pick deno first): "bun,deno,node" tries bun,
+    # falling back to deno / node if bun is missing or fails. On the 1/8-OCPU
+    # VPS bun solved the challenge ~3-4 s faster than deno (Dec 2026).
     js_runtimes: str = os.getenv("JS_RUNTIMES", "deno,node")
 
     # Optional Redis
