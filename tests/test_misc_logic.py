@@ -76,3 +76,20 @@ def test_platform_detection():
     assert detect_platform("https://vm.tiktok.com/x") == "tiktok"
     assert detect_platform("https://example.com") == "other"
     assert is_url("https://example.com") and not is_url("salom")
+
+
+# --- instagram session ----------------------------------------------------- #
+def test_instagram_cookie_status(tmp_path):
+    import time as _t
+    from services.health import instagram_cookie_status
+
+    exp = int(_t.time()) + 5 * 86400
+    f = tmp_path / "c.txt"
+    f.write_text("# Netscape HTTP Cookie File\n"
+                 f"#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t{exp}\tsessionid\tx\n"
+                 f".youtube.com\tTRUE\t/\tTRUE\t{exp}\tSID\ty\n", encoding="utf-8")
+    st = instagram_cookie_status(f)
+    assert st.logged_in and 4 < st.days_left <= 5
+    f.write_text(".instagram.com\tTRUE\t/\tTRUE\t0\tcsrftoken\tz\n", encoding="utf-8")
+    assert not instagram_cookie_status(f).logged_in
+    assert not instagram_cookie_status(tmp_path / "missing.txt").present

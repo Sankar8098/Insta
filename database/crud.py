@@ -276,6 +276,20 @@ async def finish_download(
     await session.commit()
 
 
+async def fail_interrupted_downloads(session: AsyncSession) -> int:
+    """
+    Mark every `pending` download as failed. Called once at startup: no
+    download runs yet, so a pending row is one a restart cut off.
+    """
+    result = await session.execute(
+        update(Download)
+        .where(Download.status == "pending")
+        .values(status="failed", error="interrupted (bot restart)")
+    )
+    await session.commit()
+    return int(result.rowcount or 0)
+
+
 async def count_downloads(session: AsyncSession, user_id: Optional[int] = None) -> int:
     """Count downloads, optionally filtered by a single user."""
     query = select(func.count(Download.id))

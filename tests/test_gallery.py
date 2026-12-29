@@ -6,6 +6,7 @@ from services import gallery
 
 def test_error_key_mapping():
     assert gallery._error_key("HttpError: '401 Unauthorized' for 'https://x/api'") == "login_required"
+    assert gallery._error_key("[instagram][error] HTTP redirect to home page (https://www.instagram.com/)") == "login_required"
     assert gallery._error_key("NotFoundError: Requested pin could not be found") == "video_unavailable"
     assert gallery._error_key("Unsupported URL 'https://example.com'") == "unsupported_url"
     assert gallery._error_key("something odd") == "image_failed"

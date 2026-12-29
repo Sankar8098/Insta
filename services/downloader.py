@@ -1242,6 +1242,8 @@ class Downloader:
         try:
             files = await gallery.download_images(url, self._out_dir, name)
         except gallery.GalleryError as exc:
+            if platform == "instagram" and exc.key == "login_required":
+                health.note_instagram_error(exc.detail)   # session gone -> admin
             raise DownloadError(exc.key, exc.detail) from exc
         return DownloadResult(
             file_path=files[0],

@@ -14,6 +14,7 @@ import asyncio
 import logging
 import sys
 from pathlib import Path
+from typing import Optional
 
 from config import settings
 from services import audio_utils
@@ -53,7 +54,9 @@ def available() -> bool:
 
 def _error_key(text: str) -> str:
     t = text.lower()
-    if "401" in t or "login" in t or "authoriz" in t or "redirect to login" in t:
+    # Instagram answers a dead session with a redirect to its home page.
+    if ("401" in t or "login" in t or "authoriz" in t
+            or "redirect to home page" in t or "redirect to login" in t):
         return "login_required"
     if "notfound" in t or "404" in t or "not found" in t or "private" in t:
         return "video_unavailable"
@@ -152,3 +155,29 @@ async def download_images(url: str, out_dir: Path, name: str) -> list[Path]:
     fitted = [await _fit_for_telegram(p) for p in files[:MAX_IMAGES]]
     logger.info("gallery-dl: %d image(s) for %s", len(fitted), url)
     return fitted
+
+
+async def probe(url: str, timeout: int = 60) -> Optional[str]:
+    """
+    None when gallery-dl can list the post's first image, else the error
+    text (used by services/health.py; downloads nothing).
+    """
+    if not available():
+        return "gallery-dl is not installed"
+    cmd = [sys.executable, "-m", "gallery_dl", "--quiet", "--get-urls",
+           "--range", "1", "--http-timeout", "20", "--config-ignore"]
+    if settings.cookies_path:
+        cmd += ["--cookies", str(settings.cookies_path)]
+    cmd.append(url)
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return "probe timed out"
+    if proc.returncode == 0 and out.strip():
+        return None
+    return (err.decode("utf-8", "replace").strip() or f"exit code {proc.returncode}")[-300:]

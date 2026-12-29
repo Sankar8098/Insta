@@ -170,6 +170,17 @@ async def on_startup(bot: Bot) -> None:
     except Exception:  # noqa: BLE001 - commands are not critical
         logger.exception("Failed to set bot commands")
 
+    # Downloads that a restart cut off would stay "pending" forever.
+    try:
+        from database import AsyncSessionLocal, crud
+
+        async with AsyncSessionLocal() as session:
+            closed = await crud.fail_interrupted_downloads(session)
+        if closed:
+            logger.info("Closed %d download(s) interrupted by the last restart", closed)
+    except Exception:  # noqa: BLE001 - bookkeeping only
+        logger.exception("Failed to close interrupted downloads")
+
     # FIX 8: warm up yt-dlp / shazamio / pydub / ffmpeg so the first request
     # is not slowed down by one-off imports.
     await warmup()

@@ -14,6 +14,12 @@ download fails. Three signals, one alert channel:
   * the cookie file itself — login cookies missing, or expiring within
     EXPIRY_WARN_DAYS.
 
+Instagram cookies (photo posts need a logged-in session): the same three
+signals — a live "login required" from gallery-dl, a probe of one stable
+photo post every PROBE_EVERY hours, and the `sessionid` cookie's expiry.
+They use their own alert state, so YouTube and Instagram never silence
+each other.
+
 Alerts are throttled (one per ALERT_EVERY hours per problem, persisted in
 bot_state so restarts don't re-alert) and a "recovered" note follows once
 the probe passes again.
@@ -57,6 +63,12 @@ _STATE_PROBE = "yt_probe_last"     # epoch of the last probe
 
 _live_error: Optional[str] = None  # set by the downloader, consumed by the worker
 
+# Instagram -------------------------------------------------------------- #
+IG_PROBE_URL = "https://www.instagram.com/p/BsOGulcndj-/"   # the "world record egg" photo
+_IG_STATE_ALERT = "ig_alert"
+_IG_STATE_PROBE = "ig_probe_last"
+_ig_live_error: Optional[str] = None
+
 
 def is_sign_in_error(text: str) -> bool:
     low = (text or "").lower()
@@ -70,6 +82,12 @@ def note_youtube_error(text: str) -> None:
         _live_error = (text or "")[:300]
 
 
+def note_instagram_error(text: str) -> None:
+    """Called by the downloader when an Instagram photo post needs a login."""
+    global _ig_live_error
+    _ig_live_error = (text or "login required")[:300]
+
+
 # --------------------------------------------------------------------------- #
 # Cookie file
 # --------------------------------------------------------------------------- #
@@ -78,6 +96,40 @@ class CookieStatus:
     present: bool               # cookies.txt exists
     logged_in: bool             # holds at least one login cookie
     days_left: Optional[float]  # until the first login cookie expires
+
+
+def _iter_cookies(path: Path):
+    """(domain, name, expiry) of every cookie line ("#HttpOnly_" included)."""
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7:
+            yield parts[0], parts[5], parts[4]
+
+
+def instagram_cookie_status(path: Optional[Path] = None) -> CookieStatus:
+    """Logged-in Instagram session (the `sessionid` cookie) and its expiry."""
+    path = path or settings.cookies_path
+    if path is None or not path.exists():
+        return CookieStatus(False, False, None)
+    expiries: list[int] = []
+    try:
+        for domain, name, expiry in _iter_cookies(path):
+            if name == "sessionid" and "instagram.com" in domain:
+                try:
+                    expiries.append(int(float(expiry)))
+                except ValueError:
+                    continue
+    except OSError:
+        logger.exception("health: cannot read %s", path)
+        return CookieStatus(True, False, None)
+    if not expiries:
+        return CookieStatus(True, False, None)
+    real = [e for e in expiries if e > 0]
+    return CookieStatus(True, True, (min(real) - time.time()) / 86400 if real else None)
 
 
 def cookie_status(path: Optional[Path] = None) -> CookieStatus:
@@ -161,15 +213,16 @@ async def _send_admin(bot: Any, key: str, **kwargs: Any) -> None:
                            parse_mode=None)
 
 
-async def _alert(bot: Any, kind: str, key: str, **kwargs: Any) -> None:
+async def _alert(bot: Any, kind: str, key: str, state: str = _STATE_ALERT,
+                 **kwargs: Any) -> None:
     """Send `key` unless the same problem was reported < ALERT_EVERY ago."""
-    last = await _get(_STATE_ALERT)
+    last = await _get(state)
     when, _sep, last_kind = last.partition(":")
     if last_kind == kind and when.isdigit() and time.time() - int(when) < ALERT_EVERY:
         return
     await _send_admin(bot, key, **kwargs)
-    await _set(_STATE_ALERT, f"{int(time.time())}:{kind}")
-    logger.warning("health: admin alerted (%s)", kind)
+    await _set(state, f"{int(time.time())}:{kind}")
+    logger.warning("health: admin alerted (%s/%s)", state, kind)
 
 
 async def _recovered(bot: Any) -> None:
@@ -206,9 +259,35 @@ async def run_probe(bot: Any) -> Optional[str]:
     return error
 
 
+async def run_instagram_probe(bot: Any) -> Optional[str]:
+    """Instagram session check: cookie expiry + one photo-post probe."""
+    from services import gallery
+
+    status = instagram_cookie_status()
+    await _set(_IG_STATE_PROBE, str(int(time.time())))
+    if not status.logged_in:
+        return "no instagram session"          # never set up: nothing to watch
+    if status.days_left is not None and status.days_left < EXPIRY_WARN_DAYS:
+        await _alert(bot, "expiring", "health_ig_expiring", state=_IG_STATE_ALERT,
+                     days=max(0, int(status.days_left)))
+    error = await gallery.probe(IG_PROBE_URL)
+    if error is None:
+        logger.info("health: Instagram probe OK")
+        last = await _get(_IG_STATE_ALERT)
+        if last.endswith((":login", ":probe")):
+            await _send_admin(bot, "health_ig_recovered")
+            await _set(_IG_STATE_ALERT, f"{int(time.time())}:ok")
+        return None
+    from services.gallery import _error_key
+    kind = "login" if _error_key(error) == "login_required" else "probe"
+    logger.warning("health: Instagram probe failed (%s): %s", kind, error)
+    await _alert(bot, kind, f"health_ig_{kind}", state=_IG_STATE_ALERT, error=error[:200])
+    return error
+
+
 async def health_worker(bot: Any) -> None:
     """Background loop: live sign-in errors, periodic probe, cookie expiry."""
-    global _live_error
+    global _live_error, _ig_live_error
     logger.info("Health worker started (YouTube probe every %d h)", PROBE_EVERY // 3600)
     await asyncio.sleep(120)                      # let startup settle
     while True:
@@ -220,6 +299,13 @@ async def health_worker(bot: Any) -> None:
             if not last.isdigit() or time.time() - int(last) >= PROBE_EVERY:
                 await check_cookies(bot)
                 await run_probe(bot)
+            if _ig_live_error is not None and instagram_cookie_status().logged_in:
+                ig_error, _ig_live_error = _ig_live_error, None
+                await _alert(bot, "login", "health_ig_login", state=_IG_STATE_ALERT,
+                             error=ig_error[:200])
+            last = await _get(_IG_STATE_PROBE)
+            if not last.isdigit() or time.time() - int(last) >= PROBE_EVERY:
+                await run_instagram_probe(bot)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - never kill the worker
@@ -230,4 +316,5 @@ async def health_worker(bot: Any) -> None:
 __all__ = [
     "health_worker", "note_youtube_error", "is_sign_in_error", "cookie_status",
     "probe_youtube", "run_probe", "check_cookies", "CookieStatus",
+    "note_instagram_error", "instagram_cookie_status", "run_instagram_probe",
 ]
