@@ -1,3 +1,7 @@
+# Exact, tested versions of everything except yt-dlp / gallery-dl (those must
+# stay fresh). To upgrade: edit constraints.txt, run the tests, push.
+-c constraints.txt
+
 # Telegram bot framework (async, 3.x)
 aiogram>=3.7,<4
 

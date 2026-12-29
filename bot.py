@@ -123,20 +123,27 @@ def _extract_user_id(update: object) -> Optional[int]:
     return None
 
 
+def _in_private_chat(update: object) -> bool:
+    """Does the update come from a one-to-one chat with the bot?"""
+    callback = getattr(update, "callback_query", None)
+    message = getattr(update, "message", None) or getattr(callback, "message", None)
+    return getattr(getattr(message, "chat", None), "type", None) == "private"
+
+
 async def on_error(event: ErrorEvent) -> bool:
     """
     Global error handler (FIX 4).
 
     * `TelegramForbiddenError` means the user blocked the bot (or deleted
-      their account). We record that in the database so the middleware skips
-      their future updates, and we never try to reply (we cannot).
+      their account). We record that in the database so broadcasts skip them, and we never try to reply (we cannot).
     * Everything else is logged; we still return True so one failing update
       cannot flood the log with polling retries.
     """
     exc = event.exception
 
     if isinstance(exc, TelegramForbiddenError):
-        user_id = _extract_user_id(event.update)
+        # In a group the same error means the bot was removed from the GROUP.
+        user_id = _extract_user_id(event.update) if _in_private_chat(event.update) else None
         if user_id and user_id != settings.admin_id:
             try:
                 async with AsyncSessionLocal() as session:

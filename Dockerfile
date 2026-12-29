@@ -27,7 +27,7 @@ COPY --from=denoland/deno:bin-2.1.4 /deno /usr/local/bin/deno
 WORKDIR /app
 
 # Install Python deps first so this layer stays cached across code changes.
-COPY requirements.txt .
+COPY requirements.txt constraints.txt ./
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 # Application code.

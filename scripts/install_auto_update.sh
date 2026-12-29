@@ -12,8 +12,8 @@
 #      access) and pins GitHub's host key;
 #   2. turns /opt/yukla-bot into a git checkout of the repo (keeps .env,
 #      cookies.txt, data/, .venv/ — they are git-ignored);
-#   3. installs yukla-bot-update.timer, which runs scripts/auto_update.sh
-#      every minute: a `git push` reaches the bot about a minute later.
+#   3. installs yukla-bot-update.timer, which runs a root-owned copy of
+#      scripts/auto_update.sh every minute: a `git push` reaches the bot about a minute later.
 #
 # Idempotent: re-running it is safe.
 
@@ -79,31 +79,8 @@ echo "    now at $(git_ log -1 --format='%h %s')"
 
 # 3. systemd timer ---------------------------------------------------------- #
 say "Installing yukla-bot-update.timer (every minute)"
-cat > /etc/systemd/system/yukla-bot-update.service <<EOF
-[Unit]
-Description=Yukla Bot: pull updates from GitHub
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash ${APP_DIR}/scripts/auto_update.sh
-TimeoutStartSec=15min
-EOF
-cat > /etc/systemd/system/yukla-bot-update.timer <<'EOF'
-[Unit]
-Description=Yukla Bot: check GitHub for updates every minute
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=1min
-AccuracySec=10s
-
-[Install]
-WantedBy=timers.target
-EOF
-systemctl daemon-reload
-systemctl enable --now yukla-bot-update.timer
+APP_DIR="$APP_DIR" RUN_USER="$RUN_USER" bash "$APP_DIR/scripts/install_service.sh"
+systemctl enable --now yukla-bot-update.timer yukla-ytdlp-update.timer
 
 say "Done. Useful commands"
 cat <<EOF

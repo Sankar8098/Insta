@@ -29,7 +29,7 @@ from services.recognizer import RecognitionError, Recognizer, SongResult, fmt_of
 from middlewares.i18n import resolve_language
 from services import speech
 from services.signature import branded
-from services.task_manager import spawn, user_download_gate
+from services.task_manager import MEDIA, check_rate_limit, spawn, user_download_gate
 from utils.telegram import (
     safe_answer,
     safe_delete,
@@ -376,12 +376,15 @@ async def _recognition_background(
     user_id: int,
     _: Callable[..., str],
 ) -> None:
+    if not check_rate_limit(user_id, bucket=MEDIA):
+        await safe_send(message, _("too_many_downloads"))
+        return
     try:
         async with user_download_gate(user_id):
             await recognize_media(message, kind, file_id, user_id, _)
     except Exception:  # noqa: BLE001 - absolute safety net
         logger.exception("Background recognition failed")
-        await message.answer(_("error_generic"))
+        await safe_send(message, _("error_generic"))
 
 
 @router.message(F.voice | F.video_note | F.audio | F.video)

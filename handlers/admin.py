@@ -12,7 +12,6 @@ Only the account configured in ADMIN_ID (.env) can use it.
 
 from __future__ import annotations
 
-import asyncio
 import html
 import logging
 from typing import Callable
@@ -35,7 +34,9 @@ from keyboards.main_menu import (
     broadcast_confirm_keyboard,
     cancel_keyboard,
 )
-from utils.telegram import safe_edit, user_id_of, user_id_of_callback
+from services import broadcast as broadcast_service
+from services.task_manager import spawn
+from utils.telegram import safe_delete, safe_edit, safe_send, user_id_of, user_id_of_callback
 
 logger = logging.getLogger(__name__)
 
@@ -359,61 +360,38 @@ async def cb_broadcast_confirm(
         await callback.message.answer(_("error_generic"))
         return
 
-    progress_msg = await callback.message.answer("⌛ Broadcasting started...")
+    if broadcast_service.is_running():
+        await callback.message.answer(_("admin_broadcast_busy"))
+        return
+    # Minutes long for many users: must not hold the update handler.
+    spawn(_broadcast_background(
+        callback.message, chat_id, message_id, callback.from_user.id, _,
+    ))
 
-    sent = 0
-    failed = 0
+
+async def _broadcast_background(
+    message: Message, chat_id: int, message_id: int, admin_id: int, _: Callable[..., str]
+) -> None:
+    progress = await safe_send(message, _("admin_broadcast_progress", current=0, total="…", sent=0, failed=0))
+
+    async def show(current: int, total: int, result: broadcast_service.BroadcastResult) -> None:
+        await safe_edit(progress, _(
+            "admin_broadcast_progress",
+            current=current, total=total, sent=result.sent, failed=result.failed,
+        ))
 
     try:
         async with AsyncSessionLocal() as session:
-            users = await crud.list_users(session, limit=100_000)
-
-        total = len(users)
-        bot = callback.bot
-        for i, user in enumerate(users):
-            if user.is_banned or user.user_id == callback.from_user.id:
-                continue
-
-            try:
-                await bot.copy_message(
-                    chat_id=user.user_id,
-                    from_chat_id=chat_id,
-                    message_id=message_id,
-                )
-                sent += 1
-            except Exception as exc:
-                failed += 1
-                from aiogram.exceptions import TelegramForbiddenError
-
-                if isinstance(exc, TelegramForbiddenError):
-                    async with AsyncSessionLocal() as session:
-                        await crud.set_user_blocked(session, user.user_id)
-                logger.debug("Broadcast failed for %s: %s", user.user_id, exc)
-
-            # Update progress every 50 users
-            if (i + 1) % 50 == 0:
-                try:
-                    await progress_msg.edit_text(
-                        f"⌛ Broadcasting: {i+1}/{total}\n"
-                        f"✅ Sent: {sent}\n"
-                        f"❌ Failed: {failed}"
-                    )
-                except Exception:
-                    pass
-
-            await asyncio.sleep(0.05)
+            user_ids = await crud.broadcast_user_ids(session, exclude=admin_id)
+        result = await broadcast_service.broadcast(
+            message.bot, user_ids, chat_id, message_id, on_progress=show,
+        )
     except Exception:
         logger.exception("Broadcast crashed")
-        await callback.message.answer(_("error_generic"))
+        await safe_send(message, _("error_generic"))
         return
-
-    try:
-        await progress_msg.delete()
-    except Exception:
-        pass
-
-    report = _("admin_broadcast_report", sent=sent, failed=failed)
-    await callback.message.answer(report)
+    await safe_delete(progress)
+    await safe_send(message, _("admin_broadcast_report", sent=result.sent, failed=result.failed))
 
 
 @router.callback_query(F.data == "admin:ban")

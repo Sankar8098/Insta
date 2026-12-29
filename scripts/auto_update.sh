@@ -17,6 +17,12 @@
 # Everything is inside main() so bash reads the whole script before running
 # it: this file may itself be replaced by the `git reset` below.
 
+# SECURITY: this runs as root, so systemd starts the root-owned copy in
+# /usr/local/lib/yukla-bot, never the file in the repo folder (the bot user
+# owns that folder and could otherwise run anything as root). After changing
+# this script, re-install the copy: sudo bash scripts/install_service.sh
+# Everything that touches repo files (git, pip, tests) runs as the bot user.
+
 set -euo pipefail
 
 main() {
@@ -25,6 +31,7 @@ main() {
     local RUN_USER="${RUN_USER:-botuser}"
     local BRANCH="${BRANCH:-main}"
     local STATE_DIR="${STATE_DIR:-/var/lib/yukla-bot}"
+    local ROOT_STATE="${ROOT_STATE:-/var/lib/yukla-bot-updater}"   # root only
     local GIT_SSH="ssh -i $STATE_DIR/deploy_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$STATE_DIR/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes"
 
     # setpriv (not runuser): no PAM "session opened/closed" lines in the
@@ -36,7 +43,8 @@ main() {
     cd "$APP_DIR"
     # Shared with update_ytdlp.sh: never two restarts at once. Busy -> try
     # again next minute.
-    exec 9>"$STATE_DIR/update.lock"
+    install -d -m 700 "$ROOT_STATE"
+    exec 9>"$ROOT_STATE/update.lock"
     flock -n 9 || return 0
     git_ fetch -q origin "$BRANCH"
     local old new
@@ -45,7 +53,7 @@ main() {
     [[ "$old" == "$new" ]] && return 0
     # A commit that already failed (tests / syntax / start) is not retried
     # every minute; the next push replaces it.
-    if [[ -f "$STATE_DIR/failed_commit" && "$(cat "$STATE_DIR/failed_commit")" == "$new" ]]; then
+    if [[ -f "$ROOT_STATE/failed_commit" && "$(cat "$ROOT_STATE/failed_commit")" == "$new" ]]; then
         return 0
     fi
 
@@ -53,15 +61,20 @@ main() {
     changed="$(git_ diff --name-only "$old" "$new")"
     log "update ${old:0:7} -> ${new:0:7}: $(git_ log -1 --format=%s "$new")"
     log "changed: $(echo "$changed" | tr '\n' ' ')"
+    if echo "$changed" | grep -qE '^scripts/(auto_update|update_ytdlp|install_service)\.sh$'; then
+        log "NOTE: updater scripts changed; apply with: sudo bash scripts/install_service.sh"
+    fi
+    pip_install() { as_user "$APP_DIR/.venv/bin/python" -m pip install -q --no-cache-dir -r "$APP_DIR/requirements.txt"; }
+    deps_changed() { echo "$changed" | grep -qxE '(requirements|constraints)\.txt'; }
 
     # rollback MESSAGE [restart]: back to the old commit; restart the bot only
     # if it was already restarted onto the bad code.
     rollback() {
         log "ROLLBACK to ${old:0:7}: $1"
         git_ reset -q --hard "$old"
-        echo "$new" > "$STATE_DIR/failed_commit"
-        if echo "$changed" | grep -qx "requirements.txt"; then
-            "$APP_DIR/.venv/bin/python" -m pip install -q -r "$APP_DIR/requirements.txt" || true
+        echo "$new" > "$ROOT_STATE/failed_commit"
+        if deps_changed; then
+            pip_install || true
         fi
         if [[ "${2:-}" == "restart" ]]; then
             systemctl restart "$SERVICE"
@@ -70,9 +83,9 @@ main() {
 
     git_ reset -q --hard "$new"
 
-    if echo "$changed" | grep -qx "requirements.txt"; then
-        log "requirements.txt changed -> pip install"
-        if ! "$APP_DIR/.venv/bin/python" -m pip install -q -r requirements.txt; then
+    if deps_changed; then
+        log "dependencies changed -> pip install"
+        if ! pip_install; then
             rollback "pip install failed"; return 1
         fi
     fi

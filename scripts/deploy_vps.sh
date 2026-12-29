@@ -18,7 +18,7 @@
 #     # Install everything but leave the bot stopped (server migration):
 #     sudo NO_START=1 bash ./scripts/deploy_vps.sh
 #
-#     # Ubuntu 20.04 ships Python 3.8; point PYTHON at 3.10+ for the venv:
+#     # Ubuntu 20.04 ships Python 3.8; point PYTHON at 3.11+ for the venv:
 #     sudo PYTHON=/opt/python/cpython-3.12.16-linux-x86_64-gnu/bin/python3.12 \
 #         bash ./scripts/deploy_vps.sh
 
@@ -30,7 +30,7 @@ DB_USER="${DB_USER:-yukla}"
 DB_PASS="${DB_PASS:-}"
 SERVICE="yukla-bot"
 RUN_USER="botuser"
-PYTHON="${PYTHON:-python3}"   # Python 3.10+ used for the virtualenv
+PYTHON="${PYTHON:-python3}"   # Python 3.11+ used for the virtualenv
 NO_START="${NO_START:-0}"     # 1 = install + enable, but do not start the bot
                               # (server migration: the old server still polls)
 
@@ -155,12 +155,12 @@ fi
 # 4. Python environment
 # --------------------------------------------------------------------------- #
 say "Python virtualenv + dependencies ($PYTHON)"
-# yt-dlp (and so the bot) needs Python 3.10+. Ubuntu 20.04 ships 3.8: point
+# yt-dlp (and so the bot) needs Python 3.11+. Ubuntu 20.04 ships 3.8: point
 # PYTHON at a newer interpreter, e.g. PYTHON=/opt/python/.../bin/python3.12
-if ! "$PYTHON" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"; then
-    die "$PYTHON is $("$PYTHON" --version 2>&1) — Python 3.10+ is required. Set PYTHON=/path/to/python3.12"
+if ! "$PYTHON" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"; then
+    die "$PYTHON is $("$PYTHON" --version 2>&1) — Python 3.11+ is required. Set PYTHON=/path/to/python3.12"
 fi
-if [[ ! -x .venv/bin/python ]] || ! .venv/bin/python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"; then
+if [[ ! -x .venv/bin/python ]] || ! .venv/bin/python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"; then
     rm -rf .venv
     "$PYTHON" -m venv .venv
 fi
@@ -189,28 +189,7 @@ chown -R "$RUN_USER:$RUN_USER" "$APP_DIR"
 # 7. systemd unit
 # --------------------------------------------------------------------------- #
 say "Installing the systemd service '${SERVICE}'"
-cat > "/etc/systemd/system/${SERVICE}.service" <<EOF
-[Unit]
-Description=Yukla Telegram Bot
-After=network-online.target postgresql.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=${RUN_USER}
-WorkingDirectory=${APP_DIR}
-# The "-" prefix means "do not fail if the file is missing"; bot.py also
-# reads .env itself via python-dotenv, so this is belt-and-braces.
-EnvironmentFile=-${APP_DIR}/.env
-ExecStart=${APP_DIR}/.venv/bin/python bot.py
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-systemctl daemon-reload
+APP_DIR="$APP_DIR" RUN_USER="$RUN_USER" bash "$APP_DIR/scripts/install_service.sh"
 if [[ "$NO_START" == "1" ]]; then
     systemctl enable "$SERVICE"
     say "NO_START=1: ${SERVICE} is installed and enabled but NOT started"

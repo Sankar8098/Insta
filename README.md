@@ -128,7 +128,7 @@ project/
 
 ## Requirements
 
-1. **Python 3.10+** (3.11 / 3.12 recommended).
+1. **Python 3.11+** (3.12 recommended).
 2. **ffmpeg** — needed to merge video+audio and extract audio.
    - Ubuntu/Debian: `sudo apt install ffmpeg`
    - macOS: `brew install ffmpeg`

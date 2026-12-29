@@ -105,6 +105,8 @@ def _store_audio_cache(url: str, entry: dict[str, Any]) -> None:
         _evict_cached_file(old_entry)
     _audio_cache[url] = entry
 
+_PICK_TIMEOUT = 300.0       # generous: picks can be 2-hour albums
+
 RESULTS_PER_PAGE = 10
 # One YouTube API search costs the same 100 quota units for 8 or 50 results,
 # so always fetch FETCH_RESULTS, rank them once, cache the whole list and
@@ -705,7 +707,12 @@ async def _pick_work(
             platform="youtube",
             as_audio=True,
             friendly_name=item["title"],
+            timeout=_PICK_TIMEOUT,
         )
+    except asyncio.TimeoutError:
+        await safe_delete(status)
+        await safe_send(message, _("download_timeout", seconds=int(_PICK_TIMEOUT)))
+        return False
     except DownloadError as exc:
         await safe_delete(status)
         await safe_send(message, _(exc.key))

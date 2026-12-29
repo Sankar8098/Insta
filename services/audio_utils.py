@@ -22,6 +22,11 @@ from config import settings
 
 logger = logging.getLogger(__name__)
 
+# Encoding fills a whole CPU core and the server has two small ones: more
+# ffmpeg processes than this wait for their turn (the wait is not counted
+# against a job's timeout).
+_FFMPEG_SLOTS = asyncio.Semaphore(2)
+
 
 def _candidate(name: str) -> Optional[str]:
     """Build the FFMPEG_LOCATION candidate path for `name`, or None if unset."""
@@ -80,17 +85,22 @@ async def run_ffmpeg(args: list[str], timeout: int = 300) -> tuple[int, str, str
     if args and args[0] == "ffmpeg":
         args = [_resolve_exe("ffmpeg"), *args[1:]]
     logger.debug("ffmpeg %s", " ".join(args))
-    process = await asyncio.create_subprocess_exec(
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        process.kill()
-        await process.wait()
-        raise RuntimeError("ffmpeg timed out")
+    async with _FFMPEG_SLOTS:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            raise RuntimeError("ffmpeg timed out") from None
+        finally:
+            # Timed out or cancelled: never leave ffmpeg running unseen.
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
     return process.returncode or 0, stdout.decode(errors="ignore"), stderr.decode(
         errors="ignore"
     )
@@ -148,7 +158,14 @@ async def get_duration(source: Path) -> float:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, _ = await process.communicate()
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=30)
+    except asyncio.TimeoutError:
+        return 0.0
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
     try:
         return float(stdout.decode().strip())
     except ValueError:

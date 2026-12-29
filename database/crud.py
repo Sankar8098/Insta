@@ -157,8 +157,8 @@ async def set_user_blocked(
     Record that the user blocked the bot (or deleted their account).
 
     Telegram returns TelegramForbiddenError ("bot was blocked by the user")
-    when we try to message them. Marking the row lets the middleware skip
-    future updates for that user instead of repeatedly failing to reply.
+    when we try to message them. Broadcasts skip marked users; the mark is
+    cleared as soon as they write to the bot again (middlewares/user_check).
     """
     await session.execute(
         update(User)
@@ -191,6 +191,19 @@ async def list_users(session: AsyncSession, limit: int = 100) -> Sequence[User]:
         .limit(limit)
     )
     return result.scalars().all()
+
+
+async def broadcast_user_ids(session: AsyncSession, exclude: int = 0) -> list[int]:
+    """Real users a broadcast can reach: not banned, did not block the bot."""
+    result = await session.execute(
+        select(User.user_id)
+        .where(
+            User.is_bot.is_(False), User.is_banned == 0,
+            User.is_blocked == 0, User.user_id != exclude,
+        )
+        .order_by(User.created_at)
+    )
+    return list(result.scalars().all())
 
 
 async def get_users_paginated(

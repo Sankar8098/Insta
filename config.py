@@ -167,8 +167,9 @@ class Settings:
     @property
     def cookies_path(self) -> Optional[Path]:
         """Return cookies file path if it exists, otherwise None."""
+        # is_file(): an empty COOKIES_FILE would otherwise mean the folder ".".
         path = Path(self.cookies_file)
-        return path if path.exists() else None
+        return path if path.is_file() else None
 
     @property
     def download_path(self) -> Path:

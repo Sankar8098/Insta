@@ -613,6 +613,10 @@ async def handle_instagram_story(message: Message, _: Callable[..., str]) -> Non
         await message.answer(_("invalid_link"))
         return
 
+    if detect_platform(url) != "instagram":
+        await message.answer(_("platform_not_supported"))
+        return
+
     if _is_instagram_highlights(url):
         logger.info(
             "Instagram Highlights request from %s: %s",
@@ -662,7 +666,9 @@ async def _highlights_probe_background(
         return
 
     logger.info("Highlights for %s: %d entries", url, len(items))
-    spawn(_multi_download_background(message, _, items, "instagram", as_audio=False))
+    spawn(_multi_download_background(
+        message, _, items, "instagram", as_audio=False, user_id=_user_id_from(message),
+    ))
 
 
 @router.message(F.text.func(lambda text: bool(text) and is_url(text)))
@@ -732,6 +738,9 @@ async def _send_youtube_preview(
     await _send_choice_preview(message, _, url, title, "youtube", _youtube_thumbnails(url))
 
 
+_COVER_MAX_BYTES = 5 * 1024 * 1024
+
+
 async def _fetch_image(url: str) -> Optional[bytes]:
     """Download a thumbnail ourselves (Telegram cannot fetch some CDN URLs)."""
     try:
@@ -740,8 +749,13 @@ async def _fetch_image(url: str) -> Optional[bytes]:
             async with session.get(url, headers={"User-Agent": "Mozilla/5.0"}) as resp:
                 if resp.status != 200:
                     return None
-                data = await resp.read()
-                return data if 0 < len(data) <= 5 * 1024 * 1024 else None
+                # Stop reading at the limit instead of loading any size into RAM.
+                data = bytearray()
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    data += chunk
+                    if len(data) > _COVER_MAX_BYTES:
+                        return None
+                return bytes(data) or None
     except Exception:  # noqa: BLE001 - a missing preview is not an error
         return None
 
@@ -1103,6 +1117,107 @@ async def handle_bulk_choice(callback: CallbackQuery, _: Callable[..., str]) -> 
     ))
 
 
+# --------------------------------------------------------------------------- #
+# Sending a finished download (shared by single links and playlists)
+# --------------------------------------------------------------------------- #
+def _cache_type_for(result: DownloadResult, requested: str) -> str:
+    """
+    media_cache type of a finished download. A video fetched at a picked
+    quality has its own entry ("video_240"), so it is never served to
+    somebody who asked for the normal video.
+    """
+    return requested if result.content_type == "video" else result.content_type
+
+
+def _find_thumb(result: DownloadResult) -> Optional[Path]:
+    """Cover image yt-dlp saved next to the audio / video file."""
+    if result.content_type in ("audio", "video"):
+        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+            candidate = result.file_path.with_suffix(ext)
+            if candidate.exists():
+                return candidate
+    return None
+
+
+async def _send_result(
+    message: Message,
+    _: Callable[..., str],
+    result: DownloadResult,
+    *,
+    title_hint: Optional[str],
+    thumb: Optional[Path],
+    ref_id: Optional[int],
+    image_notice: str = "image_post",
+) -> Optional[Message]:
+    """
+    Send the file(s) of one download. Raises when nothing could be sent;
+    returns the message whose file_id can be cached (None for an album).
+    """
+    files = [result.file_path, *result.extra_files]
+    sent: Optional[Message] = None
+
+    if result.content_type == "image" and len(files) > 1:
+        await safe_send(message, _(image_notice))
+        media = [
+            InputMediaPhoto(media=FSInputFile(f), caption=(branded("", _, "photo") if i == 0 else None))
+            for i, f in enumerate(files[:10])
+        ]
+        try:
+            with FileLease(files):
+                await _send_with_retry(
+                    lambda: message.answer_media_group(media=media, request_timeout=_SEND_TIMEOUT)
+                )
+        except (TelegramBadRequest, TelegramNotFound, TelegramNetworkError):
+            logger.warning("Media group send failed, sending photos individually")
+            for image in files:
+                await _send_file(message, image, "image", "", _)
+        return None
+
+    if result.content_type != "image" and len(files) > 1:
+        await safe_send(message, _("split_notice", count=len(files)))
+        for part in files:
+            await _send_file(message, part, "document", "", _)
+        return None       # one part must not be cached as the whole file
+
+    sent = await _send_file(
+        message, files[0], result.content_type, "", _,
+        title=title_hint or result.title, performer=result.performer,
+        duration=int(result.duration or 0), thumbnail=thumb, ref_id=ref_id,
+    )
+    return sent
+
+
+async def _save_sent(
+    sent: Optional[Message], url: str, platform: str, requested: str, result: DownloadResult
+) -> None:
+    """Remember the Telegram file_id, so the next request is instant."""
+    if sent is None:
+        return
+    media = sent.video or sent.audio or sent.document or (sent.photo[-1] if sent.photo else None)
+    if media is None:
+        return
+    try:
+        async with AsyncSessionLocal() as session:
+            await crud.save_cached_media(
+                session, url, platform, _cache_type_for(result, requested),
+                media.file_id, result.filesize, result.title,
+            )
+    except Exception:
+        logger.exception("Failed to save to cache")
+
+
+async def _notify_downgrade(
+    message: Message, _: Callable[..., str], quality: Optional[str], result: DownloadResult
+) -> None:
+    """A long video only fits 50 MB at a lower quality than picked: say so."""
+    if not quality or not result.height:
+        return
+    wanted = 720 if quality == "best" else int(quality)
+    if result.height < wanted:
+        label = _("quality_best") if quality == "best" else f"{quality}p"
+        await safe_send(message, _("quality_downgraded", wanted=label, got=result.height))
+
+
 async def _multi_download_background(
     message: Message,
     _: Callable[..., str],
@@ -1112,6 +1227,11 @@ async def _multi_download_background(
     user_id: Optional[int] = None,
 ) -> None:
     total = len(items)
+    user_id = user_id or _user_id_from(message)
+    # A playlist counts as all of its items, not as one free download.
+    if not check_rate_limit(user_id, cost=total):
+        await safe_send(message, _("too_many_downloads"))
+        return
     status: Optional[Message] = None
     try:
         status = await message.answer(_("bulk_started", total=total))
@@ -1125,14 +1245,18 @@ async def _multi_download_background(
                 _("bulk_progress", current=i, total=total, title=item_title or ""),
             )
         try:
-            ok = await _perform_bulk_item(
-                message, _, item_url, platform, as_audio, item_title or None,
-                user_id=user_id,
-            )
+            async with user_download_gate(user_id):
+                ok = await _perform_bulk_item(
+                    message, _, item_url, platform, as_audio, item_title or None,
+                    user_id=user_id,
+                )
             if ok:
                 done += 1
             else:
                 failed += 1
+        except TelegramForbiddenError:
+            logger.info("Bulk download stopped: user %s blocked the bot", user_id)
+            return
         except Exception:
             logger.exception("Bulk item failed for %s", item_url)
             failed += 1
@@ -1164,15 +1288,12 @@ async def _perform_bulk_item(
         logger.exception("Bulk history insert failed")
 
     try:
-        result: DownloadResult = await asyncio.wait_for(
-            downloader.download(
-                url, platform=platform, as_audio=as_audio,
-                friendly_name=title_hint or None,
-            ),
-            timeout=_BULK_TIMEOUT,
+        result: DownloadResult = await downloader.download(
+            url, platform=platform, as_audio=as_audio,
+            friendly_name=title_hint or None, timeout=_BULK_TIMEOUT,
         )
     except asyncio.TimeoutError:
-        logger.warning("Bulk item timed out after 45s for %s", url)
+        logger.warning("Bulk item timed out after %ss for %s", _BULK_TIMEOUT, url)
         await safe_send(message, _("download_timeout", seconds=int(_BULK_TIMEOUT)))
         await _finish(download_id, "failed", error="timeout")
         return False
@@ -1187,77 +1308,28 @@ async def _perform_bulk_item(
         await _finish(download_id, "failed", error="unexpected")
         return False
 
-    files = [result.file_path] + list(result.extra_files)
-    caption = ""
-
-    thumb: Optional[Path] = None
-    if result.content_type in ("audio", "video"):
-        for ext in (".jpg", ".jpeg", ".png", ".webp"):
-            candidate = result.file_path.with_suffix(ext)
-            if candidate.exists():
-                thumb = candidate
-                break
-
-    cleanup_targets = files + ([thumb] if thumb else [])
-    sent_msg: Optional[Message] = None
+    thumb = _find_thumb(result)
+    cleanup_targets = [result.file_path, *result.extra_files] + ([thumb] if thumb else [])
     try:
-        if result.content_type == "image" and len(files) > 1:
-            await safe_send(message, _("image_post"))
-            media = [
-                InputMediaPhoto(media=FSInputFile(f), caption=(branded(caption, _, "photo") if idx == 0 else None))
-                for idx, f in enumerate(files[:10])
-            ]
-            try:
-                await _send_with_retry(
-                    lambda: message.answer_media_group(media=media, request_timeout=_SEND_TIMEOUT)
-                )
-            except (TelegramBadRequest, TelegramNotFound, TelegramNetworkError):
-                for image in files:
-                    sent_msg = await _send_file(message, image, "image", caption, _)
-        else:
-            sent_msg = await _send_file(
-                message, files[0], result.content_type, caption, _,
-                title=title_hint or result.title, performer=result.performer,
-                duration=int(result.duration or 0), thumbnail=thumb,
-                ref_id=await _link_ref(url, platform, title_hint),
-            )
-    except Exception:
+        sent_msg = await _send_result(
+            message, _, result, title_hint=title_hint, thumb=thumb,
+            ref_id=await _link_ref(url, platform, title_hint),
+        )
+    except TelegramForbiddenError:
+        await _finish(download_id, "failed", error="user blocked the bot")
+        raise
+    except Exception as exc:
         logger.exception("Bulk item send failed for %s", url)
-        sent_msg = None
+        await _finish(download_id, "failed", error=f"send failed: {exc}")
+        return False
+    finally:
+        # The files stay only while they are being sent.
+        await downloader.cleanup(cleanup_targets)
 
     if result.watermarked:
         await safe_send(message, _("snapchat_watermark_fallback"))
-
-    # A long video only fits 50 MB at a lower quality than picked: say so.
-    if quality and result.height:
-        wanted = 720 if quality == "best" else int(quality)
-        if result.height < wanted and sent_msg:
-            label = _("quality_best") if quality == "best" else f"{quality}p"
-            await safe_send(message, _("quality_downgraded", wanted=label, got=result.height))
-
-    if sent_msg:
-        file_id = None
-        if sent_msg.video:
-            file_id = sent_msg.video.file_id
-        elif sent_msg.audio:
-            file_id = sent_msg.audio.file_id
-        elif sent_msg.document:
-            file_id = sent_msg.document.file_id
-        elif sent_msg.photo:
-            file_id = sent_msg.photo[-1].file_id
-        if file_id:
-            try:
-                async with AsyncSessionLocal() as session:
-                    await crud.save_cached_media(
-                        session, url, platform,
-                        cache_type if result.content_type == "video" else result.content_type,
-                        file_id, result.filesize, result.title,
-                    )
-            except Exception:
-                logger.exception("Bulk cache save failed")
-
+    await _save_sent(sent_msg, url, platform, media_type, result)
     await _finish(download_id, "done", file_path=str(result.file_path), file_size=result.filesize)
-    await downloader.cleanup(cleanup_targets)
     return True
 
 
@@ -1404,9 +1476,14 @@ async def _recognize_link_background(
     files: list[Path] = []
     try:
         async with user_download_gate(user_id):
-            result = await downloader.download(url, platform, as_audio=True)
+            result = await downloader.download(
+                url, platform, as_audio=True, timeout=_DOWNLOAD_TIMEOUT,
+            )
             files = [result.file_path, *result.extra_files]
             await shazam.recognize_path(message, result.file_path, "video", user_id, _, status)
+    except asyncio.TimeoutError:
+        await safe_delete(status)
+        await safe_send(message, _("download_timeout", seconds=int(_DOWNLOAD_TIMEOUT)))
     except DownloadError as exc:
         logger.warning("Recognize-by-link download failed (%s): %s", exc.key, exc.detail)
         await safe_delete(status)
@@ -1520,7 +1597,8 @@ async def _perform_download(
                             )
                         )
 
-                    await crud.create_download(session, user_id, url, platform, media_type)
+                    row = await crud.create_download(session, user_id, url, platform, media_type)
+                    await crud.finish_download(session, row.id, status="done")
                     return
                 except Exception as exc:
                     logger.warning("Cached file_id expired or failed: %s", exc)
@@ -1552,12 +1630,9 @@ async def _perform_download(
         return
 
     try:
-        result: DownloadResult = await asyncio.wait_for(
-            downloader.download(
-                url, platform=platform, as_audio=as_audio, friendly_name=friendly,
-                quality=quality,
-            ),
-            timeout=_DOWNLOAD_TIMEOUT,
+        result: DownloadResult = await downloader.download(
+            url, platform=platform, as_audio=as_audio, friendly_name=friendly,
+            quality=quality, timeout=_DOWNLOAD_TIMEOUT,
         )
     except asyncio.TimeoutError:
         logger.warning("Download timed out after %ss for %s", _DOWNLOAD_TIMEOUT, url)
@@ -1582,91 +1657,39 @@ async def _perform_download(
         await _finish(download_id, "failed", error="unexpected")
         return
 
-    files = [result.file_path] + list(result.extra_files)
-    caption = ""
-
-    thumb: Optional[Path] = None
-    if result.content_type in ("audio", "video"):
-        for ext in (".jpg", ".jpeg", ".png", ".webp"):
-            candidate = result.file_path.with_suffix(ext)
-            if candidate.exists():
-                thumb = candidate
-                break
-
+    files = [result.file_path, *result.extra_files]
+    thumb = _find_thumb(result)
     cleanup_targets = files + ([thumb] if thumb else [])
-    if len(files) > 1 and result.content_type != "image":
-        await safe_send(message, _("split_notice", count=len(files)))
-
-    sent_msg = None
+    delivered = False
     try:
-        duration = int(result.duration or 0)
-        if result.content_type == "image":
-            if len(files) > 1:
-                notice = _("instagram_image_post") if platform == "instagram" else _("image_post")
-                await safe_send(message, notice)
-                media = [
-                    InputMediaPhoto(media=FSInputFile(f), caption=(branded(caption, _, "photo") if idx == 0 else None))
-                    for idx, f in enumerate(files[:10])
-                ]
-                try:
-                    await _send_with_retry(
-                        lambda: message.answer_media_group(media=media, request_timeout=_SEND_TIMEOUT)
-                    )
-                except (TelegramBadRequest, TelegramNotFound, TelegramNetworkError):
-                    logger.warning("Media group send failed for %s, sending photos individually", url)
-                    for image in files:
-                        sent_msg = await _send_file(message, image, "image", caption, _)
-            else:
-                sent_msg = await _send_file(message, files[0], "image", caption, _)
-        elif len(files) > 1:
-            for part in files:
-                sent_msg = await _send_file(message, part, "document", caption, _)
-        else:
-            sent_msg = await _send_file(
-                message, files[0], result.content_type, caption, _,
-                title=title_hint or result.title, performer=result.performer,
-                duration=duration, thumbnail=thumb, ref_id=ref_id,
-            )
-
+        sent_msg = await _send_result(
+            message, _, result, title_hint=title_hint, thumb=thumb, ref_id=ref_id,
+            image_notice="instagram_image_post" if platform == "instagram" else "image_post",
+        )
+        delivered = True
     except DownloadError as exc:
         await safe_delete(status)
         await safe_send(message, _error_text(_, exc, files=files))
         await _finish(download_id, "failed", error=exc.detail)
-        await downloader.cleanup(cleanup_targets)
         return
+    except Exception as exc:
+        # Anything else is reported to the user by _download_background; the
+        # record and the files must not be left behind either way.
+        await _finish(download_id, "failed", error=f"send failed: {exc}")
+        raise
+    finally:
+        # Keep a sent audio file on disk so the "Audio effektlar" button can
+        # still use it; the cleanup worker removes it (services/cleanup.py).
+        if delivered and result.content_type == "audio" and len(files) == 1:
+            cleanup_targets.remove(files[0])
+        await downloader.cleanup(cleanup_targets)
 
     if result.watermarked:
         await safe_send(message, _("snapchat_watermark_fallback"))
-
-    if sent_msg:
-        file_id = None
-        if sent_msg.video:
-            file_id = sent_msg.video.file_id
-        elif sent_msg.audio:
-            file_id = sent_msg.audio.file_id
-        elif sent_msg.document:
-            file_id = sent_msg.document.file_id
-        elif sent_msg.photo:
-            file_id = sent_msg.photo[-1].file_id
-
-        if file_id:
-            try:
-                async with AsyncSessionLocal() as session:
-                    await crud.save_cached_media(
-                        session, url, platform, result.content_type,
-                        file_id, result.filesize, result.title,
-                    )
-            except Exception:
-                logger.exception("Failed to save to cache")
-
+    await _notify_downgrade(message, _, quality, result)
+    await _save_sent(sent_msg, url, platform, cache_type, result)
     await safe_delete(status)
-
     await _finish(download_id, "done", file_path=str(result.file_path), file_size=result.filesize)
-    # Keep a sent audio file on disk so the "Audio effektlar" button can still
-    # use it; the cleanup worker removes it after ~5 h (see services/cleanup.py).
-    if result.content_type == "audio" and len(files) == 1:
-        cleanup_targets = [t for t in cleanup_targets if t != files[0]]
-    await downloader.cleanup(cleanup_targets)
 
 
 def _error_text(

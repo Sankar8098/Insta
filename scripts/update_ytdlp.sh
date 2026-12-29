@@ -13,8 +13,11 @@
 #   5. tell the admin on Telegram what happened.
 #
 # Usage (root):
-#     bash scripts/update_ytdlp.sh            # update now
-#     bash scripts/update_ytdlp.sh install    # install the weekly timer
+#     systemctl start yukla-ytdlp-update      # update now
+#     bash scripts/install_service.sh         # install / refresh the weekly timer
+#
+# systemd runs the root-owned copy in /usr/local/lib/yukla-bot (see
+# auto_update.sh for why), not this file.
 #
 # Shares a lock with auto_update.sh, so a git deploy and this update never
 # restart the bot at the same time.
@@ -32,12 +35,10 @@ main() {
     log() { echo "[ytdlp-update] $*"; }
     as_user() { setpriv --reuid="$RUN_USER" --regid="$RUN_USER" --init-groups env HOME="$STATE_DIR" "$@"; }
 
-    if [[ "${1:-}" == "install" ]]; then
-        install_timer "$APP_DIR"
-        return 0
-    fi
-
-    exec 9>"$STATE_DIR/update.lock"
+    # Root-only folder: the bot user must not be able to swap the lock file.
+    local ROOT_STATE="${ROOT_STATE:-/var/lib/yukla-bot-updater}"
+    install -d -m 700 "$ROOT_STATE"
+    exec 9>"$ROOT_STATE/update.lock"
     flock -w 900 9 || { log "another update is running; skipped"; return 0; }
 
     cd "$APP_DIR"
@@ -117,42 +118,12 @@ ${summary}"
 notify() {
     local env_file="${APP_DIR:-/opt/yukla-bot}/.env" token admin
     [[ -z "${NO_NOTIFY:-}" ]] || { echo "[ytdlp-update] (notify skipped) $1"; return 0; }
-    token="$(grep -E '^BOT_TOKEN=' "$env_file" | head -1 | cut -d= -f2- | tr -d "\"'\r")"
-    admin="$(grep -E '^ADMIN_ID=' "$env_file" | head -1 | cut -d= -f2- | tr -d "\"'\r ")"
+    token="$(as_user grep -E '^BOT_TOKEN=' "$env_file" | head -1 | cut -d= -f2- | tr -d "\"'\r")"
+    admin="$(as_user grep -E '^ADMIN_ID=' "$env_file" | head -1 | cut -d= -f2- | tr -d "\"'\r ")"
     [[ -n "$token" && -n "$admin" ]] || return 0
-    curl -s -m 20 -o /dev/null "https://api.telegram.org/bot${token}/sendMessage" \
+    # The URL holds the token: pass it on stdin, not in the process list.
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" | curl -s -m 20 -o /dev/null -K - \
         --data-urlencode "chat_id=${admin}" --data-urlencode "text=$1" || true
-}
-
-install_timer() {
-    local app_dir="$1"
-    cat > /etc/systemd/system/yukla-ytdlp-update.service <<EOF
-[Unit]
-Description=Yukla Bot: update yt-dlp (smoke-tested, rolls back on failure)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash ${app_dir}/scripts/update_ytdlp.sh
-TimeoutStartSec=30min
-EOF
-    # Mondays 00:30 UTC = 05:30 Tashkent: the quietest hour.
-    cat > /etc/systemd/system/yukla-ytdlp-update.timer <<'EOF'
-[Unit]
-Description=Yukla Bot: weekly yt-dlp update
-
-[Timer]
-OnCalendar=Mon *-*-* 00:30:00 UTC
-Persistent=true
-RandomizedDelaySec=10min
-
-[Install]
-WantedBy=timers.target
-EOF
-    systemctl daemon-reload
-    systemctl enable --now yukla-ytdlp-update.timer
-    systemctl list-timers yukla-ytdlp-update.timer --no-pager | head -3
 }
 
 main "$@"

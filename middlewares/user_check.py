@@ -48,6 +48,25 @@ def _remember_user(user_id: int, db_user: User, now: float) -> None:
             _user_cache.pop(uid, None)
 
 
+def _is_private(event: TelegramObject) -> bool:
+    """True for a message in / a button press under the user's private chat."""
+    message = event.message if isinstance(event, CallbackQuery) else event
+    chat = getattr(message, "chat", None)
+    return getattr(chat, "type", None) == "private"
+
+
+async def _mark_unblocked(user_id: int, db_user: User) -> None:
+    """Clear the "blocked the bot" flag of a user who came back."""
+    try:
+        async with AsyncSessionLocal() as session:
+            await crud.set_user_blocked(session, user_id, False)
+        db_user.is_blocked = 0
+        logger.info("User %s unblocked the bot", user_id)
+    except Exception:  # noqa: BLE001 - bookkeeping only
+        logger.exception("Could not clear the blocked flag of %s", user_id)
+    _user_cache.pop(user_id, None)
+
+
 async def _notify_admin_new_user(bot: Any, db_user: User, tg_user: Any) -> None:
     """
     Fire-and-forget admin notification for a brand-new user (Problem 2).
@@ -131,12 +150,11 @@ class UserCheckMiddleware(BaseMiddleware):
             blocked = False
             db_user = None
 
-        # FIX 4: the user previously blocked the bot — there is no point
-        # processing their updates (we cannot reply to them anyway). Drop the
-        # update silently so no error is raised for every message.
-        if blocked:
-            logger.debug("Skipping update from blocked user %s", user.id)
-            return None
+        # An update from somebody marked as "blocked the bot" proves they are
+        # back when it comes from the private chat (Telegram delivers nothing
+        # from there while the bot is blocked). They must never be ignored.
+        if blocked and _is_private(event):
+            await _mark_unblocked(user.id, db_user)
 
         if banned:
             logger.info("Blocked banned user %s", user.id)

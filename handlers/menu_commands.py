@@ -23,7 +23,7 @@ import logging
 import uuid
 from pathlib import Path
 from urllib.parse import urlencode
-from typing import Callable
+from typing import Any, Callable
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -40,7 +40,7 @@ from aiogram.types import (
 from config import settings
 from database import AsyncSessionLocal
 from database import crud
-from services.task_manager import spawn
+from services.task_manager import MEDIA, check_rate_limit, spawn, user_download_gate
 from utils.telegram import (
     safe_delete,
     safe_edit_reply_markup,
@@ -239,9 +239,7 @@ async def cmd_round(
     if reply is not None:
         await state.clear()
         if reply.video is not None:
-            await _convert_to_round(
-                message, reply.video.file_id, user_id_of(message), _
-            )
+            await _start_round(message, reply.video, _)
             return
         await message.answer(_("round_help"))
         return
@@ -260,7 +258,7 @@ async def round_receive_video(
     await state.clear()
     if message.from_user is None or message.video is None:
         return
-    await _convert_to_round(message, message.video.file_id, user_id_of(message), _)
+    await _start_round(message, message.video, _)
 
 
 @router.message(Command("cancel"))
@@ -272,6 +270,25 @@ async def cmd_cancel(
     """Cancel an active flow (e.g. /round) and confirm with the user."""
     await state.clear()
     await message.answer(_("cancel"))
+
+
+async def _start_round(message: Message, video: Any, _: Callable[..., str]) -> None:
+    """Check size and limits, then convert in the background."""
+    from handlers.effects import TELEGRAM_DOWNLOAD_LIMIT
+
+    if (video.file_size or 0) > TELEGRAM_DOWNLOAD_LIMIT:
+        await message.answer(_("round_too_big"))
+        return
+    user_id = user_id_of(message)
+    if not check_rate_limit(user_id, bucket=MEDIA):
+        await message.answer(_("too_many_downloads"))
+        return
+
+    async def job() -> None:
+        async with user_download_gate(user_id):
+            await _convert_to_round(message, video.file_id, user_id, _)
+
+    spawn(job())
 
 
 async def _convert_to_round(
@@ -311,6 +328,8 @@ async def _convert_to_round(
             "-y",
             "-i",
             str(source),
+            "-t",
+            "60",  # Telegram's limit for a round video
             "-vf",
             "crop='min(iw,ih)':'min(iw,ih)',scale=384:384",
             "-c:v",

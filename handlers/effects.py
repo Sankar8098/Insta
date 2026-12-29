@@ -22,7 +22,6 @@ after the user picks an action.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import uuid
@@ -41,8 +40,9 @@ from aiogram.types import (
 from config import settings
 from keyboards.main_menu import add_to_group_keyboard
 from services.audio_tools import AUDIO_FILTERS, EFFECT_LABELS
+from services.audio_utils import run_ffmpeg
 from services.signature import with_signature
-from services.task_manager import spawn, user_download_gate
+from services.task_manager import MEDIA, check_rate_limit, spawn, user_download_gate
 from utils.telegram import (
     safe_delete,
     safe_edit,
@@ -153,28 +153,20 @@ def _effects_keyboard(token: str, _: Callable[..., str]) -> InlineKeyboardMarkup
 
 async def _run_ffmpeg(args: list[str], timeout: int = 600) -> tuple[int, str]:
     """
-    Run an ffmpeg command asynchronously.
+    Run an ffmpeg command through the shared, slot-limited runner.
 
     Args:
         args: full command line, args[0] is the ffmpeg executable.
-        timeout: maximum seconds to wait before killing the process.
+        timeout: maximum seconds ffmpeg may run before it is killed.
 
     Returns:
         (return_code, stderr_text)
     """
-    logger.debug("ffmpeg %s", " ".join(args))
-    process = await asyncio.create_subprocess_exec(
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
     try:
-        _, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        process.kill()
-        await process.wait()
-        return 1, "ffmpeg timed out"
-    return process.returncode or 0, stderr.decode(errors="ignore")
+        code, _out, err = await run_ffmpeg(["ffmpeg", *args[1:]], timeout=timeout)
+    except RuntimeError as exc:  # not installed / timed out
+        return 1, str(exc)
+    return code, err
 
 async def _apply_effect(source: Path, action: str, is_video: bool) -> Path:
     """
@@ -524,6 +516,10 @@ async def handle_effect_choice(
             user_id_of_callback(callback),
             _,
         )
+        return
+
+    if not check_rate_limit(user_id_of_callback(callback), bucket=MEDIA):
+        await safe_send(callback.message, _("too_many_downloads"))
         return
 
     # Remove the keyboard so a request cannot be fired twice.

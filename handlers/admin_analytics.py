@@ -390,6 +390,14 @@ def _build_xlsx(summary: list[tuple[str, Any]], data: dict[str, list[list[Any]]]
             for c in row:
                 if isinstance(c.value, datetime):
                     c.number_format = "dd.mm.yyyy hh:mm"
+    # openpyxl turns text starting with "=" into a live formula. Names and
+    # titles come from users, so every cell is stored as plain text.
+    for sheet in wb.worksheets:
+        for row in sheet.iter_rows():
+            for c in row:
+                if c.data_type == "f":
+                    c.data_type = "s"
+                    c.quotePrefix = True
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

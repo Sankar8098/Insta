@@ -20,15 +20,18 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
+import glob
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 import aiohttp
 import yt_dlp
@@ -40,6 +43,7 @@ from services import health
 from services import audio_utils
 from services import gallery
 from services.tiktok_fallback import is_network_error
+from utils import link_guard
 from utils.url_utils import extract_youtube_video_id
 
 logger = logging.getLogger(__name__)
@@ -162,20 +166,6 @@ class DownloadError(Exception):
         super().__init__(detail or key)
         self.key = key
         self.detail = detail
-
-
-# Simple regular-expression based platform detection ------------------------- #
-PLATFORM_PATTERNS: dict[str, tuple[str, ...]] = {
-    "instagram": ("instagram.com", "instagr.am"),
-    "tiktok": ("tiktok.com", "vm.tiktok.com", "vt.tiktok.com"),
-    "youtube": ("youtube.com", "youtu.be", "music.youtube.com"),
-    "snapchat": ("snapchat.com", "snap.app"),
-    "likee": ("likee.video", "likee.com", "l.likee.video"),
-    "pinterest": ("pinterest.com", "pin.it", "ru.pinterest.com"),
-    # Threads is NOT listed: yt-dlp has no Threads extractor ("Unsupported
-    # URL", checked 2026-12-29), so its links get platform_not_supported
-    # right away instead of a slow failure.
-}
 
 
 # Platforms whose web downloads usually carry a burned-in watermark.
@@ -301,41 +291,58 @@ def quality_format(quality: Optional[str]) -> Optional[Any]:
     return select
 
 
-# X / Twitter: matched on the host itself — a plain "x.com" substring would
-# also match netflix.com, dropbox.com, box.com ...
-_TWITTER_HOST = re.compile(
-    r"(?:^|//|\.|\s)(?:x|twitter|mobile\.twitter|mobile\.x)\.com(?:/|$|\s|\?)", re.I
-)
-
-
 def detect_platform(url: str) -> str:
     """
-    Detect which platform a URL belongs to.
-
-    Args:
-        url: raw text sent by the user.
-
-    Returns:
-        One of: instagram, tiktok, youtube, snapchat, likee, pinterest,
-        threads, twitter, other.
+    Platform a link belongs to (by its host name, see utils/link_guard.py):
+    instagram, tiktok, youtube, snapchat, likee, pinterest, twitter or other.
     """
-    lowered = url.lower()
-    if _TWITTER_HOST.search(lowered):
-        return "twitter"
-    for platform, domains in PLATFORM_PATTERNS.items():
-        if any(domain in lowered for domain in domains):
-            return platform
-    return "other"
+    return link_guard.platform_of(url)
 
 
 def is_url(text: str) -> bool:
-    """Very small URL check — the bot accepts plain links from users."""
-    if not text:
-        return False
-    t = text.strip().lower()
-    return t.startswith(("http://", "https://", "www.")) or bool(_TWITTER_HOST.search(t)) or any(
-        domain in t for domains in PLATFORM_PATTERNS.values() for domain in domains
-    )
+    """True when the text is a link, or contains one of a supported platform."""
+    t = (text or "").strip()
+    if t.lower().startswith(("http://", "https://", "www.")):
+        return True
+    return any(link_guard.platform_of(link) != "other" for link in link_guard.links_in(t))
+
+
+def _is_unsupported_url(text: str) -> bool:
+    """yt-dlp has no extractor for this link (its generic one is turned off)."""
+    return "unsupported url" in text or "no suitable extractor" in text
+
+
+class _Job:
+    """
+    One blocking yt-dlp call that can really be stopped.
+
+    A thread cannot be killed: after a timeout yt-dlp used to go on
+    downloading unseen. `cancel()` makes the next progress callback raise, so
+    the thread ends, and the files it left behind are then deleted.
+    """
+
+    def __init__(self, out_dir: Path, name: str) -> None:
+        self._event = threading.Event()
+        self._out_dir, self._name = out_dir, name
+
+    def hook(self, _status: Any = None) -> None:
+        if self._event.is_set():
+            raise yt_dlp.utils.DownloadCancelled("cancelled: timed out")
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    def run(self, func: Any, *args: Any) -> Any:
+        try:
+            self.hook()
+            return func(*args)
+        finally:
+            if self._event.is_set():
+                for path in self._out_dir.glob(glob.escape(self._name) + "*"):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.debug("Could not delete %s", path, exc_info=True)
 
 
 @dataclass
@@ -384,6 +391,61 @@ class Downloader:
         self._prefetch_tasks: dict[str, asyncio.Task] = {}
 
     # ------------------------------------------------------------------ #
+    # Slots and cancellable jobs
+    # ------------------------------------------------------------------ #
+    @contextlib.asynccontextmanager
+    async def _slot(self) -> AsyncIterator[list[asyncio.Future]]:
+        """
+        One of the MAX_CONCURRENT_DOWNLOADS slots. Threads started inside are
+        appended to the yielded list; after a timeout the slot is only given
+        back when they have really ended, so slow threads cannot pile up.
+        """
+        await self._semaphore.acquire()
+        threads: list[asyncio.Future] = []
+        try:
+            yield threads
+        finally:
+            alive = [t for t in threads if not t.done()]
+            if alive:
+                alive[-1].add_done_callback(lambda _t: self._semaphore.release())
+            else:
+                self._semaphore.release()
+
+    async def _in_thread(
+        self, threads: list[asyncio.Future], name: str, opts: dict[str, Any], func: Any, *args: Any
+    ) -> Any:
+        """Run blocking `func` in a thread; being cancelled also stops the thread."""
+        job = _Job(self._out_dir, name)
+        opts["progress_hooks"] = [job.hook]
+        task = asyncio.ensure_future(asyncio.to_thread(job.run, func, *args))
+        threads.append(task)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            job.cancel()
+            # Nobody awaits it any more: consume its exception quietly.
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            raise
+
+    @staticmethod
+    async def _checked_url(url: str, platform: str) -> str:
+        """
+        The link to hand to yt-dlp. Refuses links that are not on the
+        platform's own domains (also ones stored before this check existed)
+        and expands short links yt-dlp cannot read by itself.
+        """
+        if not link_guard.is_allowed(url, platform):
+            logger.warning("Refused a link outside %s: %.120s", platform, url)
+            raise DownloadError("unsupported_url", "host is not allowed")
+        if not link_guard.needs_expanding(url):
+            return url
+        try:
+            return await link_guard.expand_short_link(url, platform)
+        except Exception as exc:  # noqa: BLE001 - yt-dlp then reports the link
+            logger.info("Could not expand %s: %s", url, exc)
+            return url
+
+    # ------------------------------------------------------------------ #
     # Option builders
     # ------------------------------------------------------------------ #
     def _base_opts(self) -> dict[str, Any]:
@@ -408,6 +470,9 @@ class Downloader:
             "fragment_retries": 3,
             "socket_timeout": 10,
             "nocheckcertificate": False,
+            # Only extractors written for a specific site. The generic one
+            # opens ANY address it is given, internal ones included.
+            "allowed_extractors": ["default", "-generic"],
             "geo_bypass": True,
             # ---- SPEED: parallel fragments & bigger buffers ------------ #
             "http_chunk_size": 1 * 1024 * 1024,   # 1 MB chunks (was 5 MB —
@@ -594,6 +659,8 @@ class Downloader:
         """
         try:
             return run(opts)
+        except yt_dlp.utils.DownloadCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001
             if (
                 "cookiefile" not in opts
@@ -634,6 +701,7 @@ class Downloader:
     # user looks at the preview, so pressing "Video" / "Audio" only downloads.
     _PREFETCH_TTL = 20 * 60   # stream URLs live for hours; keep it modest
     _PREFETCH_MAX = 30        # live YoutubeDL instances kept at most
+    _PREFETCH_PARALLEL = 2    # extractions at once (each one keeps a CPU busy)
     _PREFETCH_WAIT = 15.0     # max seconds a download waits for a running prefetch
 
     @staticmethod
@@ -648,6 +716,8 @@ class Downloader:
         key = self._prefetch_key(url)
         if key in self._prefetch_tasks or key in self._prefetched:
             return
+        if len(self._prefetch_tasks) >= self._PREFETCH_PARALLEL:
+            return  # busy: this link is simply extracted when it is picked
         task = asyncio.ensure_future(asyncio.to_thread(self._prefetch_sync, url))
         self._prefetch_tasks[key] = task
 
@@ -723,6 +793,7 @@ class Downloader:
         ydl.params["outtmpl"] = {"default": opts["outtmpl"]}
         for key in ("merge_output_format", "writethumbnail", "noplaylist"):
             ydl.params[key] = opts.get(key)
+        ydl._progress_hooks = list(opts.get("progress_hooks") or [])
         ydl._pps = {when: [] for when in ydl._pps}
         for pp_def in opts.get("postprocessors") or []:
             pp_def = dict(pp_def)
@@ -730,13 +801,17 @@ class Downloader:
             ydl.add_post_processor(get_postprocessor(pp_def.pop("key"))(ydl, **pp_def), when=when)
         return ydl.process_ie_result(copy.deepcopy(info), download=True)
 
-    async def _run_with_prefetch(self, url: str, opts: dict[str, Any]) -> dict[str, Any]:
+    async def _run_with_prefetch(
+        self, threads: list[asyncio.Future], name: str, url: str, opts: dict[str, Any]
+    ) -> dict[str, Any]:
         """Download via the prefetched extraction when possible, else normally."""
         entry = await self._take_prefetched(url)
         if entry is not None:
             ts, ydl, info = entry
             try:
-                result = await asyncio.to_thread(self._download_prefetched, ydl, info, opts)
+                result = await self._in_thread(
+                    threads, name, opts, self._download_prefetched, ydl, info, opts
+                )
             except Exception as exc:  # noqa: BLE001 - expired URLs etc. -> normal path
                 logger.info("Prefetched download failed (%s) — re-extracting %s", exc, url)
                 ydl.close()
@@ -744,7 +819,9 @@ class Downloader:
                 self._store_prefetched_keep_ts(url, ts, ydl, info)  # reusable (Audio <-> Video)
                 logger.info("Downloaded %s from prefetch", url)
                 return result
-        return await asyncio.to_thread(self._run_download_with_fallback, url, opts)
+        return await self._in_thread(
+            threads, name, opts, self._run_download_with_fallback, url, opts
+        )
 
     def _store_prefetched_keep_ts(self, url: str, ts: float, ydl: Any, info: dict[str, Any]) -> None:
         """Put a used entry back without refreshing its age."""
@@ -895,6 +972,7 @@ class Downloader:
         that usually follows a preview does not hit the site twice.
         """
         platform = platform or detect_platform(url)
+        url = await self._checked_url(url, platform)
         opts = self._base_opts()
         self._maybe_add_impersonate(opts, platform)
         return await asyncio.to_thread(self._extract_meta_cached, url, opts)
@@ -936,6 +1014,7 @@ class Downloader:
             DownloadError: when the collection is unreachable / private.
         """
         platform = platform or detect_platform(url)
+        url = await self._checked_url(url, platform)
         opts = self._collection_opts(max_items)
         self._maybe_add_impersonate(opts, platform)
         try:
@@ -952,7 +1031,7 @@ class Downloader:
                 or "removed" in text
             ):
                 raise DownloadError("video_unavailable", str(exc)) from exc
-            if "unsupported url" in text:
+            if _is_unsupported_url(text):
                 raise DownloadError("unsupported_url", str(exc)) from exc
             raise DownloadError("download_failed", str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - any unexpected failure
@@ -996,6 +1075,13 @@ class Downloader:
     )
 
     async def _resolve_snapchat_unwatermarked(self, url: str) -> Optional[str]:
+        """The clean CDN link, accepted only from Snapchat's own hosts."""
+        found = await self._find_snapchat_unwatermarked(url)
+        if found and link_guard.host_in(link_guard.link_host(found), link_guard.SNAPCHAT_CDN):
+            return found
+        return None
+
+    async def _find_snapchat_unwatermarked(self, url: str) -> Optional[str]:
         """
         Try to find the unwatermarked CDN URL for a Snapchat spotlight video.
 
@@ -1102,13 +1188,16 @@ class Downloader:
         return None
 
     async def _download_direct(
-        self, url: str, platform: str, name: str, kind: str = "video"
+        self, url: str, platform: str, name: str, kind: str = "video",
+        timeout: Optional[float] = None,
     ) -> DownloadResult:
         """
         Download a direct media URL (e.g. the unwatermarked Snapchat CDN link)
         with yt-dlp and build a DownloadResult.
         """
         opts = self._base_opts()
+        # A media file has no extractor of its own; the host was checked.
+        opts["allowed_extractors"] = ["default"]
         opts.update(
             {
                 "noplaylist": True,
@@ -1121,9 +1210,9 @@ class Downloader:
             }
         )
         self._maybe_add_impersonate(opts, platform)
-        async with self._semaphore:
-            info = await asyncio.to_thread(
-                self._run_download_with_fallback, url, opts
+        async with self._slot() as threads, asyncio.timeout(timeout):
+            info = await self._in_thread(
+                threads, name, opts, self._run_download_with_fallback, url, opts
             )
         return await self._build_result(info, platform, kind, name)
 
@@ -1135,6 +1224,7 @@ class Downloader:
         unique_name: Optional[str] = None,
         friendly_name: Optional[str] = None,
         quality: Optional[str] = None,
+        timeout: Optional[float] = None,
     ) -> DownloadResult:
         """
         Download media from a URL.
@@ -1148,6 +1238,9 @@ class Downloader:
             friendly_name: human-readable file name (e.g. the video title).
                 Sanitized and used as the output file name so Telegram shows
                 the clean title instead of the hashed name.
+            timeout: seconds the download itself may take. The wait for a
+                free slot does not count; when it expires the download is
+                really stopped and asyncio.TimeoutError is raised.
 
         Returns:
             DownloadResult with the local file path and metadata.
@@ -1156,6 +1249,7 @@ class Downloader:
             DownloadError: when the link is invalid or the download fails.
         """
         platform = platform or detect_platform(url)
+        url = await self._checked_url(url, platform)
 
         # FIX 1: unique suffix so two concurrent downloads of the same URL
         # never collide on the same output filename (data corruption).
@@ -1177,14 +1271,18 @@ class Downloader:
             if unwatermarked:
                 logger.info("Snapchat: using unwatermarked URL for %s", url)
                 return await self._download_direct(
-                    unwatermarked, platform, name, kind="video"
+                    unwatermarked, platform, name, kind="video", timeout=timeout
                 )
             logger.info(
                 "Snapchat: unwatermarked URL not found, using watermarked for %s",
                 url,
             )
 
-        kind = "audio" if as_audio else await self.detect_kind(url)
+        if as_audio:
+            kind = "audio"
+        else:
+            async with asyncio.timeout(timeout):
+                kind = await self.detect_kind(url)
         base = unique_name or f"{platform}_{abs(hash(url)) % 10**10}"
         if friendly_name:
             base = _safe_filename(friendly_name, base)
@@ -1192,7 +1290,7 @@ class Downloader:
         name = f"{base}_{suffix}"
 
         # Task queue: wait for a free slot
-        async with self._semaphore:
+        async with self._slot() as threads, asyncio.timeout(timeout):
             # Photo posts: yt-dlp only knows videos, gallery-dl reads images.
             if kind == "image" and platform in gallery.GALLERY_PLATFORMS:
                 try:
@@ -1211,10 +1309,10 @@ class Downloader:
                             f" [{quality}]" if quality and kind == "video" else "")
                 if platform == "youtube":
                     # Reuses the background extraction started by `prefetch`.
-                    info = await self._run_with_prefetch(url, opts)
+                    info = await self._run_with_prefetch(threads, name, url, opts)
                 else:
-                    info = await asyncio.to_thread(
-                        self._run_download_with_fallback, url, opts
+                    info = await self._in_thread(
+                        threads, name, opts, self._run_download_with_fallback, url, opts
                     )
             except yt_dlp.utils.DownloadError as exc:
                 logger.warning("yt-dlp error for %s: %s", url, exc)
@@ -1234,7 +1332,7 @@ class Downloader:
                     raise DownloadError("login_required", str(exc)) from exc
                 if "unsupported url scheme" in text:
                     raise DownloadError("invalid_link", str(exc)) from exc
-                if "unsupported url" in text:
+                if _is_unsupported_url(text):
                     # A short link (vm.tiktok.com) that resolved to a photo post.
                     if not as_audio and kind == "video" and platform in gallery.GALLERY_PLATFORMS:
                         logger.info("yt-dlp cannot read %s → trying its photos", url)

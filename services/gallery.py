@@ -133,11 +133,13 @@ async def download_images(url: str, out_dir: Path, name: str) -> list[Path]:
     )
     try:
         _out, err_b = await asyncio.wait_for(proc.communicate(), timeout=_TIMEOUT)
-    except asyncio.TimeoutError:
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
         proc.kill()
         await proc.wait()
         for p in _outputs(out_dir, name):
             p.unlink(missing_ok=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise GalleryError("image_failed", "gallery-dl timed out") from None
     err = err_b.decode("utf-8", "replace").strip()
 

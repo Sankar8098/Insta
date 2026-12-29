@@ -40,16 +40,21 @@ MAX_PER_USER = 1          # FIX 7: parallel downloads per single user
 RATE_MAX = 10             # FIX 7: downloads allowed ...
 RATE_WINDOW = 300         # ... per this many seconds (5 minutes)
 
+# Independent budgets of RATE_MAX each: using Shazam must not use up downloads.
+DOWNLOADS = "dl"          # links, search picks, playlists
+MEDIA = "media"           # Shazam, effects, /round
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
 # Strong references to running background tasks (prevents GC while running).
 _background_tasks: set[asyncio.Task] = set()
 
-# user_id -> per-user semaphore (created lazily)
+# user_id -> per-user semaphore; exists only while the user has tasks
 _user_sems: Dict[int, asyncio.Semaphore] = {}
-# user_id -> timestamps of recent downloads (sliding window)
-_user_windows: Dict[int, Deque[float]] = defaultdict(deque)
+_user_sem_users: Dict[int, int] = defaultdict(int)   # tasks holding / awaiting it
+# (bucket, user_id) -> timestamps of recent jobs (sliding window)
+_user_windows: Dict[tuple[str, int], Deque[float]] = defaultdict(deque)
 
 
 def _on_task_done(task: asyncio.Task) -> None:
@@ -94,28 +99,38 @@ async def user_download_gate(user_id: int) -> AsyncIterator[None]:
     additional tasks wait for a slot instead of spamming the queue.
     """
     sem = _user_sem(user_id)
-    async with sem:
-        yield
+    _user_sem_users[user_id] += 1
+    try:
+        async with sem:
+            yield
+    finally:
+        _user_sem_users[user_id] -= 1
+        if _user_sem_users[user_id] <= 0:
+            _user_sem_users.pop(user_id, None)
+            _user_sems.pop(user_id, None)
 
 
-def check_rate_limit(user_id: int) -> bool:
+def check_rate_limit(user_id: int, bucket: str = DOWNLOADS, cost: int = 1) -> bool:
     """
     Sliding-window rate limit (FIX 7).
 
     Returns True when the user is still within the limit (and records the
     attempt), False when the limit has been exceeded.
+
+    `cost` = how many jobs this one stands for: a 10-song playlist is allowed
+    while the user has any budget left, but then uses 10 of it.
     """
     if user_id <= 0:
         # Anonymous / group-sent links are not rate limited per user.
         return True
     now = time.monotonic()
-    window = _user_windows[user_id]
+    window = _user_windows[(bucket, user_id)]
     # Drop timestamps that fell out of the window.
     while window and now - window[0] > RATE_WINDOW:
         window.popleft()
     if len(window) >= RATE_MAX:
         return False
-    window.append(now)
+    window.extend([now] * max(1, cost))
     # Keep the dict from growing forever.
     if len(_user_windows) > 10_000:
         _prune_windows(now)
@@ -144,5 +159,7 @@ __all__ = [
     "active_task_count",
     "MAX_PER_USER",
     "RATE_MAX",
+    "DOWNLOADS",
+    "MEDIA",
     "RATE_WINDOW",
 ]
