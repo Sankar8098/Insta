@@ -145,7 +145,9 @@ PLATFORM_PATTERNS: dict[str, tuple[str, ...]] = {
     "snapchat": ("snapchat.com", "snap.app"),
     "likee": ("likee.video", "likee.com", "l.likee.video"),
     "pinterest": ("pinterest.com", "pin.it", "ru.pinterest.com"),
-    "threads": ("threads.net", "threads.com"),
+    # Threads is NOT listed: yt-dlp has no Threads extractor ("Unsupported
+    # URL", checked 2026-12-29), so its links get platform_not_supported
+    # right away instead of a slow failure.
 }
 
 

@@ -81,6 +81,7 @@ def test_platform_detection():
     assert detect_platform("https://mobile.twitter.com/u/status/1") == "twitter"
     assert detect_platform("https://www.netflix.com/title/1") == "other"
     assert detect_platform("https://www.dropbox.com/s/x") == "other"
+    assert detect_platform("https://www.threads.com/@u/post/X") == "other"   # no extractor
     assert is_url("x.com/user/status/1")
     assert is_url("https://example.com") and not is_url("salom")
 
