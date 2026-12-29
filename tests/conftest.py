@@ -20,6 +20,6 @@ if str(ROOT) not in sys.path:
 # Never touch the real bot: dummy credentials, throwaway database location.
 os.environ.setdefault("BOT_TOKEN", "123456:TEST")
 os.environ.setdefault("ADMIN_ID", "1")
-os.environ["GOOGLE_SPEECH_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
 
 logging.disable(logging.CRITICAL)

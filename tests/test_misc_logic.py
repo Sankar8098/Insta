@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 from services.downloader import detect_platform, is_url
 from services.health import cookie_status, is_sign_in_error
 from services.recognizer import fmt_offset, window_offsets
-from services.speech import _best_transcript
+from services.speech import _gemini_text
 
 
 # --- health ---------------------------------------------------------------- #
@@ -53,10 +53,11 @@ def test_document_media_kind():
 
 
 # --- speech ---------------------------------------------------------------- #
-def test_best_transcript():
-    payload = {"results": [{"alternatives": [{"transcript": " yulduz usmonova "}]}]}
-    assert _best_transcript(payload) == "yulduz usmonova"
-    assert _best_transcript({}) == ""
+def test_gemini_text():
+    payload = {"candidates": [{"content": {"parts": [{"text": ' "Yulduz Usmonova." \n'}]}}]}
+    assert _gemini_text(payload) == "Yulduz Usmonova"
+    assert _gemini_text({"candidates": [{"content": {"parts": [{"text": "  "}]}}]}) == ""
+    assert _gemini_text({}) == ""
 
 
 # --- recognizer ------------------------------------------------------------ #

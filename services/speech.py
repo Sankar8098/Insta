@@ -4,11 +4,12 @@ services/speech.py — turn a short voice message into text.
 Used when a user *says* what they want ("Yulduz", "Shohruhxon Bevafo")
 instead of typing it: the transcript becomes an ordinary music search.
 
-Backend: Google Cloud Speech-to-Text (official REST API, the owner's own API
-key in GOOGLE_SPEECH_KEY; unset = feature off). One request recognizes the
-user's language with a second one as an alternative (uz <-> ru).
+Backend: Gemini API (generateContent with the voice note as inline
+audio/ogg; the owner's AI Studio key in GEMINI_API_KEY, sent in the
+x-goog-api-key header; unset = feature off). Model: GEMINI_MODEL
+(default gemini-3.1-flash-lite). Gemini hears Uzbek, Russian and English.
 
-Cost control — the API is paid after the monthly free minutes:
+Cost / quota control:
   * only the first MAX_SECONDS of audio are sent (voice queries are short);
   * at most SPEECH_DAILY_LIMIT requests a day (persisted in the bot_state
     table, so restarts do not reset it); past it voice notes go to Shazam only;
@@ -40,17 +41,22 @@ logger = logging.getLogger(__name__)
 
 MAX_SECONDS = 15                 # longer voice notes are songs, not queries
 DAILY_LIMIT = int(os.getenv("SPEECH_DAILY_LIMIT", "150") or 0)
-_ENDPOINT = "https://speech.googleapis.com/v1p1beta1/speech:recognize"
-_TIMEOUT = aiohttp.ClientTimeout(total=10)
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite") or "gemini-3.1-flash-lite"
+_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+_TIMEOUT = aiohttp.ClientTimeout(total=15)
 _FFMPEG_TIMEOUT = 20
 _STATE_KEY = "speech_usage"      # "YYYY-MM-DD:count"
 
-# Bot language -> (primary, alternative) recognition languages.
-_LANGS: dict[str, tuple[str, str]] = {
-    "uz": ("uz-UZ", "ru-RU"),
-    "ru": ("ru-RU", "uz-UZ"),
-    "en": ("en-US", "uz-UZ"),
-}
+_LANG_NAMES = {"uz": "Uzbek", "ru": "Russian", "en": "English"}
+
+_PROMPT = (
+    "This is a short voice message sent to a music bot. The speaker names a "
+    "singer and/or a song. Transcribe exactly what is said, in the language "
+    "and script it is spoken in (the user's bot language is {lang}; Uzbek in "
+    "Latin script). Write names with normal capitalization. Reply with the "
+    "transcription only: no quotes, no explanations. If nothing intelligible "
+    "is said (silence, noise or music), reply with an empty answer."
+)
 
 # After repeated failures stop calling for a while (and log it once).
 _FAIL_LIMIT = 5
@@ -62,7 +68,7 @@ _usage_lock = asyncio.Lock()
 
 def enabled() -> bool:
     """True when speech recognition is configured and not paused."""
-    return bool(settings.google_speech_key) and time.monotonic() >= _paused_until
+    return bool(settings.gemini_api_key) and time.monotonic() >= _paused_until
 
 
 async def _take_quota() -> bool:
@@ -87,37 +93,40 @@ async def _take_quota() -> bool:
             return True
 
 
-async def _to_flac(path: Path) -> Optional[bytes]:
-    """First MAX_SECONDS of `path` as 16 kHz mono FLAC bytes (stdout, no file)."""
+async def _to_ogg(path: Path) -> Optional[bytes]:
+    """First MAX_SECONDS of `path` as mono Ogg/Opus bytes (stdout, no file)."""
     if not ffmpeg_available():
         return None
-    process = await asyncio.create_subprocess_exec(
-        _resolve_exe("ffmpeg"), "-hide_banner", "-loglevel", "error",
-        "-i", str(path), "-t", str(MAX_SECONDS), "-vn",
-        "-ac", "1", "-ar", "16000", "-c:a", "flac", "-f", "flac", "pipe:1",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        data, err = await asyncio.wait_for(process.communicate(), timeout=_FFMPEG_TIMEOUT)
-    except asyncio.TimeoutError:
-        process.kill()
-        await process.communicate()
-        logger.warning("speech: ffmpeg timed out")
-        return None
-    if process.returncode != 0 or not data:
-        logger.info("speech: ffmpeg failed: %s", err.decode(errors="ignore")[-200:])
-        return None
-    return data
+    # Telegram voice notes are Opus already: copy it (no re-encode), and
+    # re-encode only other inputs.
+    for codec in (["-c:a", "copy"], ["-ac", "1", "-c:a", "libopus", "-b:a", "24k"]):
+        process = await asyncio.create_subprocess_exec(
+            _resolve_exe("ffmpeg"), "-hide_banner", "-loglevel", "error",
+            "-i", str(path), "-t", str(MAX_SECONDS), "-vn", *codec, "-f", "ogg", "pipe:1",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            data, err = await asyncio.wait_for(process.communicate(), timeout=_FFMPEG_TIMEOUT)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.communicate()
+            logger.warning("speech: ffmpeg timed out")
+            return None
+        if process.returncode == 0 and data:
+            return data
+        logger.info("speech: ffmpeg %s failed: %s", codec[1], err.decode(errors="ignore")[-200:])
+    return None
 
 
-def _best_transcript(payload: dict) -> str:
-    """Highest-ranked transcript of the first result, or ""."""
-    for result in payload.get("results") or []:
-        for alt in result.get("alternatives") or []:
-            text = (alt.get("transcript") or "").strip()
-            if text:
-                return text
+def _gemini_text(payload: dict) -> str:
+    """Text of the first candidate (all its text parts), or ""."""
+    for cand in payload.get("candidates") or []:
+        parts = (cand.get("content") or {}).get("parts") or []
+        text = " ".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
+        text = " ".join(text.split()).strip(" \"'«»“”.")
+        if text:
+            return text
     return ""
 
 
@@ -133,35 +142,36 @@ async def transcribe(path: Path, language: str = "uz") -> Optional[str]:
     global _failures, _paused_until
     if not enabled():
         return None
-    audio = await _to_flac(path)
+    audio = await _to_ogg(path)
     if not audio:
         return None
     if not await _take_quota():
         return None
 
-    primary, alternative = _LANGS.get(language, _LANGS["uz"])
     body = {
-        "config": {
-            "encoding": "FLAC",
-            "sampleRateHertz": 16000,
-            "languageCode": primary,
-            "alternativeLanguageCodes": [alternative],
-            "maxAlternatives": 1,
-            "profanityFilter": False,     # song titles
-        },
-        "audio": {"content": base64.b64encode(audio).decode("ascii")},
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": _PROMPT.format(lang=_LANG_NAMES.get(language, "Uzbek"))},
+                {"inline_data": {"mime_type": "audio/ogg",
+                                 "data": base64.b64encode(audio).decode("ascii")}},
+            ],
+        }],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 64},
     }
     started = time.monotonic()
     try:
         async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
             async with session.post(
-                _ENDPOINT, params={"key": settings.google_speech_key}, json=body
+                _ENDPOINT.format(model=MODEL),
+                headers={"x-goog-api-key": settings.gemini_api_key},
+                json=body,
             ) as resp:
                 payload = await resp.json(content_type=None)
                 if resp.status != 200:
                     error = (payload or {}).get("error", {})
                     raise RuntimeError(f"HTTP {resp.status} {error.get('status', '')}: "
-                                       f"{str(error.get('message', ''))[:200]}")
+                                       f"{str(error.get('message', ''))[:300]}")
     except Exception as exc:  # noqa: BLE001 - fail soft
         _failures += 1
         logger.warning("speech: request failed (%s/%s): %s", _failures, _FAIL_LIMIT, exc)
@@ -173,8 +183,8 @@ async def transcribe(path: Path, language: str = "uz") -> Optional[str]:
         return None
 
     _failures = 0
-    text = _best_transcript(payload or {})
-    logger.info("speech: %r (%s, %.1fs)", text, primary, time.monotonic() - started)
+    text = _gemini_text(payload or {})
+    logger.info("speech: %r (%s, %.1fs)", text, MODEL, time.monotonic() - started)
     return text[:100] or None
 
 
