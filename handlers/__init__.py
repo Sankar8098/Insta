@@ -19,6 +19,7 @@ from handlers import (
     inline,
     menu_commands,
     quiz,
+    referral,
     search,
     settings,
     shazam,
@@ -51,6 +52,7 @@ def register_handlers(dp: Dispatcher) -> None:
     dp.include_router(menu_commands.router)  # <-- /my, /round, /top, ...
     dp.include_router(discover.router)  # <-- /mood, /foryou
     dp.include_router(quiz.router)      # <-- /quiz, /quiztop
+    dp.include_router(referral.router)  # <-- /invite
     dp.include_router(download.router)
     dp.include_router(audio_tools.router)  # <-- audio ostidagi asboblar menyusi
     dp.include_router(search.router)   # <-- matnli xabarlar uchun

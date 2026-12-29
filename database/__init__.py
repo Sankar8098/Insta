@@ -144,6 +144,8 @@ async def init_db() -> None:
                 "ALTER TABLE users ADD COLUMN is_blocked INTEGER DEFAULT 0",
                 "ALTER TABLE users ADD COLUMN is_bot BOOLEAN NOT NULL DEFAULT 0",
                 "ALTER TABLE users ADD COLUMN last_seen TIMESTAMP",
+                "ALTER TABLE users ADD COLUMN referred_by BIGINT",
+                "CREATE INDEX IF NOT EXISTS ix_users_referred_by ON users (referred_by)",
             )
         elif _is_postgres:
             ddls = (
@@ -151,6 +153,8 @@ async def init_db() -> None:
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_blocked BIGINT DEFAULT 0",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_bot BOOLEAN NOT NULL DEFAULT FALSE",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen TIMESTAMP WITH TIME ZONE",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by BIGINT",
+                "CREATE INDEX IF NOT EXISTS ix_users_referred_by ON users (referred_by)",
             )
         else:
             ddls = ()

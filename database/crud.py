@@ -276,6 +276,36 @@ async def finish_download(
     await session.commit()
 
 
+async def set_referrer(session: AsyncSession, user_id: int, referrer_id: int) -> bool:
+    """
+    Record who invited `user_id`. Only for a user who has not started using
+    the bot yet (has not picked a language) and was not referred before;
+    self-invites, bots and unknown referrers are ignored. True when saved.
+    """
+    if user_id == referrer_id:
+        return False
+    user = await get_user(session, user_id)
+    referrer = await get_user(session, referrer_id)
+    if (
+        user is None or referrer is None or referrer.is_bot
+        or user.referred_by is not None or user.onboarded
+    ):
+        return False
+    user.referred_by = referrer_id
+    await session.commit()
+    return True
+
+
+async def count_referrals(session: AsyncSession, user_id: int) -> int:
+    """How many users joined through `user_id`'s invite link."""
+    result = await session.execute(
+        select(func.count(User.user_id)).where(
+            User.referred_by == user_id, User.is_bot.is_(False)
+        )
+    )
+    return int(result.scalar_one())
+
+
 async def fail_interrupted_downloads(session: AsyncSession) -> int:
     """
     Mark every `pending` download as failed. Called once at startup: no

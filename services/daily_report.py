@@ -57,6 +57,9 @@ async def collect(day: datetime) -> dict[str, Any]:
                 humans, User.created_at >= start, User.created_at < end)),
             "users_blocked": await _scalar(s, select(func.count(User.user_id)).where(
                 humans, User.is_blocked == 1)),
+            "users_referred": await _scalar(s, select(func.count(User.user_id)).where(
+                humans, User.created_at >= start, User.created_at < end,
+                User.referred_by.is_not(None))),
             "dl_total": await _scalar(s, select(func.count(Download.id)).where(*in_day)),
             "dl_done": await _scalar(s, select(func.count(Download.id)).where(
                 *in_day, Download.status == "done")),
@@ -132,6 +135,8 @@ def render(data: dict[str, Any], language: str) -> str:
 
     lines.append(t("report_users", total=data["users_total"], new=data["users_new"],
                    active=data["users_active"], blocked=data["users_blocked"]))
+    if data.get("users_referred"):
+        lines.append(t("report_referred", count=data["users_referred"]))
     lines.append("")
 
     prev = data["dl_prev"]

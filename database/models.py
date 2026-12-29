@@ -57,6 +57,8 @@ class User(Base):
     is_blocked: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     # 1 after the user has picked a language (so /start can re-show the menu)
     onboarded: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    # Who invited this user (t.me/<bot>?start=ref_<user_id>); NULL = nobody.
+    referred_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
     # Telegram bots must never be counted as real users.
     is_bot: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False, server_default=text("false")

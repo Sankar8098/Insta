@@ -3,6 +3,8 @@ handlers/deeplinks.py — /start payloads (t.me/<bot>?start=<payload>).
 
     yt_<video_id>  download that YouTube video as audio (inline-mode button)
     pl_<code>      open a shared playlist (see handlers/menu_commands.py)
+    ref_<user_id>  invite link (handlers/referral.py); the normal /start
+                   flow still runs, so this one returns False
 
 `handle_deep_link` returns True when the payload was recognised.
 """
@@ -41,6 +43,12 @@ async def handle_deep_link(message: Message, _: Callable[..., str], payload: str
 
         await open_shared_playlist(message, _, value)
         return True
+
+    if kind == "ref" and value.isdigit():
+        from handlers.referral import register_referral
+
+        await register_referral(message, int(value))
+        return False
 
     logger.info("Unknown /start payload: %r", payload[:64])
     return False

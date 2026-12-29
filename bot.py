@@ -66,6 +66,7 @@ async def _set_commands(bot: Bot) -> None:
         BotCommand(command="top", description=_command_description(code, "cmd_top")),
         BotCommand(command="new", description=_command_description(code, "cmd_new")),
         BotCommand(command="quiz", description=_command_description(code, "cmd_quiz")),
+        BotCommand(command="invite", description=_command_description(code, "cmd_invite")),
         BotCommand(command="settings", description=_command_description(code, "cmd_settings")),
         BotCommand(command="help", description=_command_description(code, "cmd_help")),
     ]
