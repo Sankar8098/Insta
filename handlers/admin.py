@@ -606,6 +606,7 @@ _PLATFORM_ICONS: dict[str, tuple[str, str]] = {
     "pinterest": ("📌", "Pinterest"),
     "likee": ("🌟", "Likee"),
     "threads": ("🧵", "Threads"),
+    "twitter": ("🐦", "X (Twitter)"),
 }
 
 

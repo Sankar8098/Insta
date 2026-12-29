@@ -75,6 +75,13 @@ def test_platform_detection():
     assert detect_platform("https://www.instagram.com/reel/x/") == "instagram"
     assert detect_platform("https://vm.tiktok.com/x") == "tiktok"
     assert detect_platform("https://example.com") == "other"
+    # X / Twitter by host, not by substring
+    assert detect_platform("https://x.com/user/status/1") == "twitter"
+    assert detect_platform("https://twitter.com/user/status/1?s=20") == "twitter"
+    assert detect_platform("https://mobile.twitter.com/u/status/1") == "twitter"
+    assert detect_platform("https://www.netflix.com/title/1") == "other"
+    assert detect_platform("https://www.dropbox.com/s/x") == "other"
+    assert is_url("x.com/user/status/1")
     assert is_url("https://example.com") and not is_url("salom")
 
 

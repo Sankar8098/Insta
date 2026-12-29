@@ -156,7 +156,7 @@ WATERMARK_PLATFORMS: frozenset[str] = frozenset({"tiktok", "snapchat", "likee"})
 # Platforms without an audio-only stream: audio downloads extract the sound
 # track from the video with ffmpeg (see _audio_opts).
 AUDIO_EXTRACT_PLATFORMS: frozenset[str] = frozenset(
-    {"tiktok", "snapchat", "likee", "pinterest", "threads"}
+    {"tiktok", "snapchat", "likee", "pinterest", "threads", "twitter"}
 )
 
 # Format selectors ---------------------------------------------------------- #
@@ -272,6 +272,13 @@ def quality_format(quality: Optional[str]) -> Optional[Any]:
     return select
 
 
+# X / Twitter: matched on the host itself — a plain "x.com" substring would
+# also match netflix.com, dropbox.com, box.com ...
+_TWITTER_HOST = re.compile(
+    r"(?:^|//|\.|\s)(?:x|twitter|mobile\.twitter|mobile\.x)\.com(?:/|$|\s|\?)", re.I
+)
+
+
 def detect_platform(url: str) -> str:
     """
     Detect which platform a URL belongs to.
@@ -280,9 +287,12 @@ def detect_platform(url: str) -> str:
         url: raw text sent by the user.
 
     Returns:
-        One of: instagram, tiktok, youtube, snapchat, likee, pinterest, other.
+        One of: instagram, tiktok, youtube, snapchat, likee, pinterest,
+        threads, twitter, other.
     """
     lowered = url.lower()
+    if _TWITTER_HOST.search(lowered):
+        return "twitter"
     for platform, domains in PLATFORM_PATTERNS.items():
         if any(domain in lowered for domain in domains):
             return platform
@@ -294,7 +304,7 @@ def is_url(text: str) -> bool:
     if not text:
         return False
     t = text.strip().lower()
-    return t.startswith(("http://", "https://", "www.")) or any(
+    return t.startswith(("http://", "https://", "www.")) or bool(_TWITTER_HOST.search(t)) or any(
         domain in t for domains in PLATFORM_PATTERNS.values() for domain in domains
     )
 

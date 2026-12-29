@@ -45,7 +45,7 @@ _FLAGS = {"uz": "🇺🇿", "ru": "🇷🇺", "en": "🇬🇧"}
 _TYPE_ICONS = {"audio": "🎧", "video": "🎬", "image": "🖼", "photo": "🖼"}
 _PLATFORMS = {
     "youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok", "snapchat": "Snapchat",
-    "likee": "Likee", "pinterest": "Pinterest", "threads": "Threads", "other": "Boshqa",
+    "likee": "Likee", "pinterest": "Pinterest", "threads": "Threads", "twitter": "X (Twitter)", "other": "Boshqa",
 }
 _STATUS_ICONS = {"done": "✅", "failed": "❌", "pending": "⏳"}
 
