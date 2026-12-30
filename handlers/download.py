@@ -598,9 +598,8 @@ async def _download_background(
         await safe_delete(status)
     except Exception:
         logger.exception("Background download failed for %s", url)
-        if not await safe_edit(status, _("error_generic")):
-            await safe_send(message, _("error_generic"))
         await safe_delete(status)
+        await safe_send(message, _("error_generic"))
 
 
 @router.message(F.text.func(_is_instagram_story))

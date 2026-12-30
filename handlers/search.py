@@ -575,9 +575,8 @@ async def _pick_background(
             await _record_pick(user_id, url, ok)
     except Exception:  # noqa: BLE001 - absolute safety net
         logger.exception("Background pick failed for %s", url)
-        if not await safe_edit(status, _("error_generic")):
-            await safe_send(message, _("error_generic"))
         await safe_delete(status)
+        await safe_send(message, _("error_generic"))
 
 
 async def _mark_user_blocked(message: Message) -> None:

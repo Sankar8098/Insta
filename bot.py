@@ -35,7 +35,7 @@ from services.health import health_worker
 from services.daily_report import report_worker
 from services.warmup import warmup
 from utils.logger import setup_logging
-from utils.telegram import IgnoreStaleCallbackAnswer
+from utils.telegram import IgnoreStaleCallbackAnswer, load_processing_sticker
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +168,7 @@ async def on_startup(bot: Bot) -> None:
         settings.bot_username = me.username
     logger.info("Bot started as @%s (id=%s)", me.username, me.id)
     logger.info("Bot username: %s", settings.bot_username)
+    await load_processing_sticker(bot)
     if not getattr(me, "supports_inline_queries", False):
         logger.warning(
             "Inline mode is OFF — enable it in @BotFather: /setinline -> @%s",

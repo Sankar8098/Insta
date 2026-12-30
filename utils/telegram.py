@@ -20,8 +20,10 @@ always keep going.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional
 
+from aiogram import Bot
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
@@ -44,23 +46,69 @@ __all__ = [
     "safe_send",
     "user_id_of",
     "user_id_of_callback",
+    "load_processing_sticker",
     "send_processing_message",
     "IgnoreStaleCallbackAnswer",
 ]
 
-# (The old loading.webp sticker asset was removed; a text/emoji status is used.)
 PROCESSING_TEXT = "⏳"
+
+# Telegram plays a lone emoji only once, but loops animated stickers. This is
+# its own set of animated emoji, so the hourglass looks the same.
+_PROCESSING_STICKER_SET = "AnimatedEmojies"
+_LOOKUP_RETRY_SECONDS = 600.0
+
+_processing_sticker: Optional[str] = None  # file_id, once known
+_next_lookup = 0.0
+
+
+async def load_processing_sticker(bot: Bot) -> Optional[str]:
+    """
+    Return the file_id of the looping hourglass, or None when unavailable.
+
+    Looked up once and remembered; after a failure it is not tried again for
+    a while, so a missing sticker never slows every request down.
+    """
+    global _processing_sticker, _next_lookup
+    if _processing_sticker is None and time.monotonic() >= _next_lookup:
+        _next_lookup = time.monotonic() + _LOOKUP_RETRY_SECONDS
+        try:
+            found = await bot.get_sticker_set(
+                _PROCESSING_STICKER_SET, request_timeout=5
+            )
+            _processing_sticker = next(
+                (s.file_id for s in found.stickers if s.emoji == PROCESSING_TEXT),
+                None,
+            )
+        except Exception as exc:  # noqa: BLE001 - only a nicer animation
+            logger.warning("Hourglass sticker unavailable: %s", exc)
+    return _processing_sticker
 
 
 async def send_processing_message(message: Message) -> Optional[Message]:
     """
-    Send a minimal "⏳" text message as the processing indicator.
-    Returned so the caller can edit or delete it when the work is done.
-    A text message can be edited later (unlike a sticker), which lets the
-    callers show progress or errors in the same chat bubble.
+    Send the looping hourglass shown until the work is done.
+
+    Returned so the caller can delete it afterwards. It is normally a sticker,
+    which cannot be edited: `safe_edit` then returns False and the caller must
+    send a new message instead. Where stickers cannot be sent (e.g. a group
+    forbids them) a plain "⏳" text is used.
 
     Falls back to None on failure.
     """
+    if message is None:
+        return None
+    sticker = await load_processing_sticker(message.bot)
+    if sticker is not None:
+        try:
+            return await message.answer_sticker(sticker)
+        except TelegramForbiddenError as exc:
+            logger.debug("processing sticker skipped: %s", exc)
+            return None
+        except TelegramBadRequest as exc:
+            logger.debug("processing sticker refused, using text: %s", exc)
+        except Exception:  # noqa: BLE001
+            logger.debug("processing sticker failed, using text", exc_info=True)
     return await safe_send(message, PROCESSING_TEXT)
 
 

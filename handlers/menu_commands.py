@@ -324,7 +324,7 @@ async def _convert_to_round(
     # Local import: avoids a circular import between handlers packages.
     from handlers.effects import _ffmpeg_exe, _run_ffmpeg
 
-    status = await message.answer("⌛")
+    status = await send_processing_message(message)
 
     source: Path | None = None
     destination: Path | None = None
